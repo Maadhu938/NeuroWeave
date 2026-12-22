@@ -34,6 +34,7 @@ async function run() {
     const errors=[];
     page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
     const css = fs.readFileSync('dist/assets/'+fs.readdirSync('dist/assets').find(f=>f.endsWith('.css')),'utf8');
+    let due = new Date(Date.now()+600000).toISOString();
     let saved=false, submissions=0, failSave=false;
     const nodes=['Flutter','Dart','Hive','Widgets'].map((label,i)=>({id:String(i),label,category:'General',strength:0,
       connections:[['1','3'],['0','3'],[],['0','1']][i]}));
@@ -56,10 +57,10 @@ async function run() {
         '/api/uploads/recent':[],
         '/api/upload/text':{concepts:['Flutter','Dart'],relationshipsFound:1,warnings:['Hugging Face HTTP 402. Retry after BGE recovers.']},
         '/api/ask':{answer:'## Notes\n\n| Topic | Use |\n|---|---|\n| **Dart** | Code |\n\n'+'Long answer.\n\n'.repeat(60)},
-        '/api/study-plan':{recommendations:saved?[]:[{concept:'Flutter',priority:'critical',strength:0,time:'15 min'}],
+        '/api/study-plan':{upcoming:saved?[{concept:'Flutter',nextReviewAt:due}]:[],recommendations:saved?[]:[{concept:'Flutter',priority:'critical',strength:0,time:'15 min'}],
           stats:{completed:Number(saved),totalReviews:Number(saved),remainingMinutes:0,avgScore:0},weekSchedule:[],milestones:[]},
         '/api/review/quiz':{questions:[{question:'What language?',options:['Dart','Java'],correctIndex:0}]},
-        '/api/review/submit':{success:true,newStrength:82},
+        '/api/review/submit':{success:true,newStrength:100,nextReviewAt:due},
       };
       return data[path]?route.fulfill({json:data[path]}):route.abort();
     });
@@ -90,11 +91,20 @@ async function run() {
     const done=page.getByText('Done',{exact:true});
     await done.waitFor();
     assert(await done.isDisabled());
+    await page.locator('time').first().waitFor();
     await done.click();
-    await page.getByText('All concepts reviewed today.').waitFor();
+    await page.getByText('No reviews due right now.').waitFor();
+    await page.getByText('Upcoming reviews').waitFor();
+    assert.equal(await page.locator('time').first().getAttribute('datetime'),due);
     assert.equal(await page.getByLabel('Start review for Flutter').count(),0);
     assert.equal(submissions,1);
     console.log('PASS delayed quiz save and planner refresh');
+    due = new Date(Date.now()+1800).toISOString();
+    await open('StudyPlanner');
+    await page.getByText('Upcoming reviews').waitFor();
+    saved=false;
+    await page.getByLabel('Start review for Flutter').waitFor();
+    console.log('PASS scheduled review reappears without changing tabs');
     saved=false;
     failSave=true;
     await open('StudyPlanner');

@@ -8,6 +8,7 @@ from typing import List, Dict
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.nama import current_strength
 from app.services.embedding import cosine_similarity
 from app.services.preferences import preferences_for
 from app.models.models import KnowledgeNode, KnowledgeEdge
@@ -141,7 +142,7 @@ async def get_graph_data(db: AsyncSession, user_id: str) -> Dict:
             "label": node.label,
             "x": round(400 + radius * math.cos(angle)),
             "y": round(300 + radius * math.sin(angle)),
-            "strength": round((node.strength or 0.0) * 100),
+            "strength": round((current_strength(node)) * 100),
             "connections": list(adj[nid]),
             "relations": adj[nid],
             "evidence": {other: line for other in adj[nid] if adj[nid][other] == "mentioned with"
@@ -156,7 +157,7 @@ async def get_heatmap_data(db: AsyncSession, user_id: str) -> List[Dict]:
     nodes = (await db.execute(select(KnowledgeNode).where(KnowledgeNode.user_id == user_id))).scalars().all()
     result = []
     for n in nodes:
-        s = round((n.strength or 0.0) * 100)
+        s = round((current_strength(n)) * 100)
         if s >= 85:
             cat = "strong"
         elif s >= 70:

@@ -8,13 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.preferences import preferences_for
 from app.models.models import KnowledgeNode, ReviewLog
-from app.services.nama import refresh_all_strengths
+from app.services.nama import current_strength
 
 
 async def get_study_plan_data(db: AsyncSession, user_id: str, manual: bool = False, offset: int = 0) -> Dict:
     """Build StudyPlanData matching the frontend contract."""
-    # Refresh NAMA strengths so the plan uses up-to-date scores
-    await refresh_all_strengths(db, user_id)
 
     nodes = (await db.execute(select(KnowledgeNode).where(KnowledgeNode.user_id == user_id))).scalars().all()
 
@@ -55,16 +53,18 @@ async def get_study_plan_data(db: AsyncSession, user_id: str, manual: bool = Fal
     reviewed_nodes = [n for n in nodes if n.review_count > 0]
 
     # Nodes that are genuinely mastered: reviewed at least once AND strength >= 0.8
-    mastered = sum(1 for n in nodes if n.review_count > 0 and (n.strength or 0) >= 0.8)
+    mastered = sum(1 for n in nodes if n.review_count > 0 and (current_strength(n)) >= 0.8)
 
     # ── Sort by strength ascending → weakest first ──────────
-    sorted_nodes = sorted(nodes, key=lambda n: n.strength or 0.0)
-    reviewed_today = {log.node_id for log in today_logs}
-    pending = [node for node in sorted_nodes if node.id not in reviewed_today] if enabled else []
+    utc_now = now - shift
+    scheduled = sorted((n for n in nodes if n.next_review_at and n.next_review_at > utc_now),
+                       key=lambda n: n.next_review_at)
+    pending = sorted((n for n in nodes if not n.next_review_at or n.next_review_at <= utc_now),
+                     key=lambda n: (n.next_review_at is None, current_strength(n), n.label)) if enabled else []
     recommendations = []
     minutes = 0
     for node in pending:
-        strength = node.strength or 0.0
+        strength = current_strength(node)
         duration = 15 if strength < 0.3 else 10 if strength < 0.6 else 5
         if minutes + duration > budget:
             break
@@ -124,6 +124,8 @@ async def get_study_plan_data(db: AsyncSession, user_id: str, manual: bool = Fal
     }
 
     return {
+        "upcoming": [{"concept": n.label, "nextReviewAt": n.next_review_at.isoformat() + "Z"}
+                     for n in scheduled],
         "manualRequired": not enabled,
         "recommendations": recommendations,
         "weekSchedule": week_schedule,

@@ -1,115 +1,72 @@
-"""NAMA — Neuroweave Adaptive Memory Algorithm.
-
-MemoryStrength = w1 * review_count
-               + w2 * quiz_score
-               + w3 * graph_reinforcement       (Σ neighbor_strength × edge_weight)
-               − w4 * time_decay                (log(days_since_review + 1))
-
-All weights are tuneable; strength is clamped to [0, 1].
-"""
-
+"""NAMA stores strength at review time. Reading a forecast never changes it."""
 import math
-from datetime import datetime, timezone
-from typing import List, Tuple
+from datetime import datetime, timedelta
+from typing import List
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import KnowledgeNode, KnowledgeEdge, ReviewLog
-
-# Default NAMA weights
-W1_REVIEW = 0.10   # review count contribution (diminishing)
-W2_QUIZ = 0.30     # quiz score contribution
-W3_GRAPH = 0.25    # neighbour reinforcement
-W4_DECAY = 0.20    # time decay penalty
+from app.models.models import KnowledgeNode, ReviewLog
 
 
-def _clamp(value: float, lo: float = 0.0, hi: float = 1.0) -> float:
-    return max(lo, min(hi, value))
-
-
-async def compute_strength(db: AsyncSession, node: KnowledgeNode) -> float:
-    """Compute NAMA strength for a single node."""
-    # Nodes that have never been reviewed have 0% strength
-    if node.review_count == 0:
+def current_strength(node, at=None):
+    if not node.review_count:
         return 0.0
-
-    # Base strength for reviewed nodes
-    base = 0.5
-
-    # Review factor (diminishing returns via sqrt)
-    review_factor = W1_REVIEW * min(math.sqrt(node.review_count), 5.0) / 5.0
-
-    # Quiz factor
-    quiz_factor = W2_QUIZ * (node.quiz_score or 0.0)
-
-    # Graph reinforcement
-    graph_factor = await _graph_reinforcement(db, node)
-
-    # Time decay
-    decay_factor = _time_decay(node.last_reviewed)
-
-    strength = base + review_factor + quiz_factor + graph_factor - decay_factor
-    return round(_clamp(strength), 3)
+    elapsed = ((at or datetime.utcnow()) - node.last_reviewed) if node.last_reviewed else timedelta()
+    days = max(0, elapsed.total_seconds() / 86400)
+    decay = 0.20 * min(1, math.log1p(days) / 5)
+    return round(max(0.0, (node.strength or 0) - decay), 6)
 
 
-async def _graph_reinforcement(db: AsyncSession, node: KnowledgeNode) -> float:
-    """Sum of (neighbour_strength × edge_weight) for all connected nodes."""
-    edges_out = (await db.execute(
-        select(KnowledgeEdge).where(KnowledgeEdge.source_id == node.id)
-    )).scalars().all()
-    edges_in = (await db.execute(
-        select(KnowledgeEdge).where(KnowledgeEdge.target_id == node.id)
-    )).scalars().all()
-
-    neighbour_ids = [(e.target_id, e.weight) for e in edges_out] + \
-                    [(e.source_id, e.weight) for e in edges_in]
-
-    if not neighbour_ids:
-        return 0.0
-
-    # Fetch all neighbour strengths in a single query to avoid N+1 patterns.
-    total = 0.0
-    neighbour_id_list = [nid for nid, _ in neighbour_ids]
-    neighbours = (
-        await db.execute(
-            select(KnowledgeNode.id, KnowledgeNode.strength).where(
-                KnowledgeNode.id.in_(neighbour_id_list)
-            )
-        )
-    ).all()
-    strength_map = {row[0]: (row[1] or 0.0) for row in neighbours}
-
-    for nid, weight in neighbour_ids:
-        strength = strength_map.get(nid, 0.0)
-        total += strength * weight
-
-    # Normalise so the maximum contribution equals W3_GRAPH
-    return W3_GRAPH * _clamp(total / max(len(neighbour_ids), 1))
+def interval(score, streak):
+    if score <= .20:
+        return timedelta(minutes=10)
+    if score <= .40:
+        return timedelta(hours=1)
+    if score <= .60:
+        return timedelta(hours=6)
+    if score <= .80:
+        return timedelta(days=1)
+    return timedelta(days=(3, 7, 14, 30)[min(4, max(1, streak)) - 1])
 
 
-def _time_decay(last_reviewed: datetime | None) -> float:
-    """Logarithmic decay penalty based on days since last review."""
-    if last_reviewed is None:
-        return W4_DECAY * 0.5  # moderate penalty for never-reviewed
-    now = datetime.utcnow()
-    # last_reviewed from DB is naive. Ensure both are naive.
-    if last_reviewed.tzinfo is not None:
-        last_reviewed = last_reviewed.replace(tzinfo=None)
-    
-    days = (now - last_reviewed).total_seconds() / 86400
-    return W4_DECAY * _clamp(math.log(days + 1) / 5.0)
+def apply_review(node, score, at):
+    previous = current_strength(node, at)
+    node.strength = round(.4 * previous + .6 * score if node.review_count else score, 6)
+    node.excellent_streak = (node.excellent_streak or 0) + 1 if score > .8 else 0
+    node.next_review_at = at + interval(score, node.excellent_streak)
+    node.last_reviewed = at
+    node.review_count += 1
+    return previous
 
 
-async def refresh_all_strengths(db: AsyncSession, user_id: str | None = None) -> None:
-    """Recompute strength for every node in the database."""
-    query = select(KnowledgeNode)
-    if user_id:
-        query = query.where(KnowledgeNode.user_id == user_id)
-    nodes = (await db.execute(query)).scalars().all()
-    for node in nodes:
-        node.strength = await compute_strength(db, node)
-    await db.commit()
+async def backfill_reviews(db):
+    """Replay logged scores once for topics created before scheduling existed."""
+    old = (await db.execute(select(KnowledgeNode).where(
+        KnowledgeNode.review_count > 0, KnowledgeNode.next_review_at.is_(None)
+    ).with_for_update())).scalars().all()
+    if not old:
+        return
+    by_id = {n.id: n for n in old}
+    logs = (await db.execute(select(ReviewLog).join(KnowledgeNode, KnowledgeNode.id == ReviewLog.node_id)
+        .where(KnowledgeNode.next_review_at.is_(None), KnowledgeNode.review_count > 0,
+               ReviewLog.score.is_not(None)).order_by(ReviewLog.reviewed_at, ReviewLog.id))).scalars()
+    counts = {}
+    for log in logs:
+        node = by_id.get(log.node_id)
+        if node is None or node.user_id != log.user_id:
+            continue
+        if node.id not in counts:
+            counts[node.id] = node.review_count
+            node.review_count = 0
+        apply_review(node, log.score, log.reviewed_at)
+    for node in old:
+        if node.id in counts:
+            node.review_count = counts[node.id]
+        else:
+            node.strength = node.quiz_score or 0
+            node.next_review_at = (node.last_reviewed or datetime.utcnow()) + interval(node.strength, 1)
+    await db.flush()
 
 
 async def decay_curve(db: AsyncSession, concept: str, user_id: str) -> List[dict]:
@@ -121,14 +78,6 @@ async def decay_curve(db: AsyncSession, concept: str, user_id: str) -> List[dict
     if not node:
         return []
 
-    # Forecast from today's strength, with no assumed future reviews.
-    base_strength = node.strength or 0.0
-    elapsed = max(0.0, (datetime.utcnow() - node.last_reviewed).total_seconds() / 86400) if node.last_reviewed else 0
-    initial_decay = _clamp(math.log1p(elapsed) / 5.0)
-    points = []
-    for day in range(31):
-        extra_decay = _clamp(math.log1p(elapsed + day) / 5.0) - initial_decay
-        strength = _clamp(base_strength - W4_DECAY * extra_decay)
-        points.append({"day": day, "strength": round(strength, 3),
-                       "reviewed": False, "reviewCount": node.review_count})
-    return points
+    now = datetime.utcnow()
+    return [{"day": day, "strength": round(current_strength(node, now + timedelta(days=day)), 3),
+             "reviewed": False, "reviewCount": node.review_count} for day in range(31)]

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LottieIcon } from '@/components/AnimatedIcons';
-import { getQuiz, submitReview, type QuizQuestion } from '@/lib/api';
+import { getQuiz, submitReview, type ReviewResult, type QuizQuestion } from '@/lib/api';
 
 interface ReviewQuizProps {
   concept: string;
@@ -19,7 +19,7 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
   const [correctCount, setCorrectCount] = useState(0);
   const [finished, setFinished] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [resultStrength, setResultStrength] = useState<number | null>(null);
+  const [result, setResult] = useState<ReviewResult | null>(null);
   const [questionCount, setQuestionCount] = useState(5);
   const [started, setStarted] = useState(false);
 
@@ -33,7 +33,7 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
     setAnswered(false);
     setCorrectCount(0);
     setFinished(false);
-    setResultStrength(null);
+    setResult(null);
     getQuiz(concept, questionCount)
       .then((data) => setQuestions(data.questions))
       .catch(() => {
@@ -72,10 +72,10 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
     try {
       const result = await submitReview(concept, score);
       if (!result.success || !Number.isFinite(result.newStrength)) throw new Error();
-      setResultStrength(result.newStrength);
+      setResult(result);
       onComplete?.(result.newStrength);
     } catch {
-      setResultStrength(null);
+      setResult(null);
     } finally {
       setSubmitting(false);
     }
@@ -107,7 +107,7 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
               </div>
               <div>
                 <h3 className="text-lg font-semibold text-foreground">Review: {concept}</h3>
-                <p className="text-xs text-muted-foreground">Current strength: {strength}%</p>
+                <p className="text-xs text-muted-foreground">Current strength: {result?.newStrength ?? strength}%</p>
               </div>
             </div>
             <button disabled={submitting} onClick={onClose} className="p-2 rounded-lg hover:bg-[rgba(255,255,255,0.1)] transition-colors">
@@ -308,16 +308,21 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
                     </div>
                     Updating strength…
                   </div>
-                ) : resultStrength !== null ? (
+                ) : result !== null ? (
                   <div className="bg-[rgba(48,207,251,0.1)] border border-[rgba(48,207,251,0.2)] rounded-lg p-4">
                     <p className="text-sm text-muted-foreground mb-1">Updated Memory Strength</p>
                     <div className="flex items-center justify-center gap-3">
-                      <span className="text-muted-foreground line-through">{strength}%</span>
+                      <span className="text-muted-foreground line-through">{result.previousStrength ?? strength}%</span>
                       <div className="w-4 h-4">
                         <LottieIcon name="arrowRight" size={16} />
                       </div>
-                      <span className="text-2xl font-bold text-[#30CFFB]">{resultStrength}%</span>
+                      <span className="text-2xl font-bold text-[#30CFFB]">{result.newStrength}%</span>
                     </div>
+                    {result.nextReviewAt && <p className="mt-3 text-sm">
+                      Next review <time className="font-semibold" dateTime={result.nextReviewAt}>
+                        {new Date(result.nextReviewAt).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'})}
+                      </time>
+                    </p>}
                   </div>
                 ) : <p role="alert">Could not confirm your review was saved. Check your planner before retrying.</p>}
 

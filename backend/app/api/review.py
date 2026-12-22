@@ -10,7 +10,7 @@ from app.database import get_db
 from app.auth import get_current_user
 from app.models.models import KnowledgeNode, ReviewLog
 from app.services.llm import generate_quiz_llm
-from app.services.nama import compute_strength
+from app.services.nama import apply_review, current_strength
 
 router = APIRouter()
 
@@ -52,7 +52,7 @@ async def generate_quiz(
     return {
         "questions": questions,
         "concept": node.label,
-        "strength": round((node.strength or 0.0) * 100),
+        "strength": round(current_strength(node) * 100),
     }
 
 
@@ -67,33 +67,35 @@ async def submit_review(
         select(KnowledgeNode).where(
             KnowledgeNode.label == body.concept,
             KnowledgeNode.user_id == user["uid"],
-        )
+        ).with_for_update()
     )).scalar_one_or_none()
 
     if not node:
         raise HTTPException(404, "Concept not found")
 
     # Update node stats
-    node.review_count += 1
+    previous = apply_review(node, body.score, datetime.utcnow())
     # Weighted running average for quiz score
     old_score = node.quiz_score or 0.0
     node.quiz_score = body.score if node.review_count == 1 else round(old_score * 0.7 + body.score * 0.3, 3)
-    node.last_reviewed = datetime.utcnow()
+
 
     # Log the review
     log = ReviewLog(
         user_id=user["uid"],
         node_id=node.id,
         score=body.score,
+        reviewed_at=node.last_reviewed,
     )
     db.add(log)
 
-    # Recompute NAMA strength
-    node.strength = await compute_strength(db, node)
+
     await db.commit()
 
     return {
         "success": True,
+        "previousStrength": round(previous * 100),
+        "nextReviewAt": node.next_review_at.isoformat() + "Z",
         "newStrength": round(node.strength * 100),
         "reviewCount": node.review_count,
         "quizScore": round(node.quiz_score * 100),

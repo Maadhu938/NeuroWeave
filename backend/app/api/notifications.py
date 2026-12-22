@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.auth import get_current_user
+from app.services.nama import current_strength
 from app.services.preferences import preferences_for
 from app.models.models import KnowledgeNode, ReviewLog, UploadRecord
 
@@ -40,7 +41,8 @@ async def get_notifications(user: dict = Depends(get_current_user), db: AsyncSes
         })
         return {"notifications": notifications}
 
-    weak_critical = [n for n in nodes if _s(n.strength) < 0.3]
+    overdue = [n for n in nodes if not n.next_review_at or n.next_review_at <= now]
+    weak_critical = [n for n in overdue if current_strength(n) < 0.3]
     if prefs.decayAlerts and weak_critical:
         labels = ", ".join(str(n.label) for n in weak_critical[:3])
         notifications.append({
@@ -51,17 +53,16 @@ async def get_notifications(user: dict = Depends(get_current_user), db: AsyncSes
             "priority": "critical",
         })
 
-    overdue = [n for n in nodes if n.last_reviewed is None or (now - n.last_reviewed).total_seconds() > 7 * 86400]
     if prefs.dailyReminders and overdue:
         notifications.append({
             "id": "overdue",
-            "title": "Overdue reviews",
-            "description": f"{len(overdue)} concept(s) are new or have gone over 7 days without review.",
+            "title": "Reviews due",
+            "description": f"{len(overdue)} concept(s) are new or due for review.",
             "time": "today",
             "priority": "high",
         })
 
-    strong_nodes = [n for n in nodes if _s(n.strength) >= 0.8 and _i(n.review_count) > 0]
+    strong_nodes = [n for n in nodes if current_strength(n) >= 0.8 and _i(n.review_count) > 0]
     if prefs.aiInsights and strong_nodes:
         notifications.append({
             "id": "strengths",

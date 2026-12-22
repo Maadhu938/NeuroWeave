@@ -23,6 +23,8 @@ class KnowledgeNode(Base):
     strength = Column(Float, default=0.0)
     review_count = Column(Integer, default=0)
     quiz_score = Column(Float, default=0.0)
+    next_review_at = Column(DateTime, nullable=True)  # UTC
+    excellent_streak = Column(Integer, default=0, server_default="0", nullable=False)
     last_reviewed = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 

@@ -22,10 +22,10 @@ def database(*responses):
 
 class LearningTests(IsolatedAsyncioTestCase):
     async def plan(self, automatic=True, manual=False):
-        nodes = [Row(id=i, label=str(i), strength=0.1, review_count=int(i == 0)) for i in range(4)]
+        nodes = [Row(id=i, label=str(i), strength=0.1, review_count=int(i == 0), last_reviewed=None, next_review_at=datetime.utcnow()+timedelta(days=1) if i==0 else None) for i in range(4)]
         logs = [Row(node_id=0, reviewed_at=datetime.utcnow(), score=0.8)]
         prefs = PreferencesPayload(studyDuration="15 minutes", autoStudyPlans=automatic)
-        with patch.object(planner, "refresh_all_strengths", AsyncMock()), patch.object(
+        with patch.object(
             planner, "preferences_for", AsyncMock(return_value=prefs)
         ):
             return await planner.get_study_plan_data(database(result(nodes), result(logs)), "student", manual, 330)
@@ -66,25 +66,68 @@ class LearningTests(IsolatedAsyncioTestCase):
 
     def test_review_timing_accepts_database_and_aware_timestamps(self):
         for value in (datetime.utcnow(), datetime.now(timezone.utc)):
-            self.assertEqual(insights._review_timing(value), "Today")
+            self.assertEqual(insights._review_timing(value), "Due now")
 
     async def test_notifications_obey_preferences(self):
         prefs = PreferencesPayload(dailyReminders=False, decayAlerts=False, aiInsights=False, weeklyReport=True)
         count = MagicMock()
         count.scalar_one.return_value = 3
-        db = database(result([Row(strength=0, last_reviewed=None)]), result([]), count)
+        db = database(result([Row(strength=0, last_reviewed=None, review_count=0, next_review_at=None)]), result([]), count)
         with patch("app.api.notifications.preferences_for", AsyncMock(return_value=prefs)):
             data = await get_notifications({"uid": "student"}, db)
         self.assertEqual([item["id"] for item in data["notifications"]], ["weekly"])
 
     async def test_first_review_uses_actual_score(self):
-        node = Row(id=1, quiz_score=0, review_count=0)
-        response = MagicMock()
-        response.scalar_one_or_none.return_value = node
-        with patch("app.api.review.compute_strength", AsyncMock(return_value=0.7)):
-            data = await submit_review(SubmitAnswerRequest(concept="SQL", score=0.8),
+        for score in (0, .8, 1):
+            node = Row(id=1, quiz_score=0, review_count=0, excellent_streak=0)
+            response = MagicMock()
+            response.scalar_one_or_none.return_value = node
+            data = await submit_review(SubmitAnswerRequest(concept="SQL", score=score),
                                        {"uid": "student"}, database(response))
-        self.assertEqual(data["quizScore"], 80)
+            self.assertEqual(data["newStrength"], round(score * 100))
+            self.assertEqual(data["nextReviewAt"], node.next_review_at.isoformat() + "Z")
+
+    def test_schedule_and_decay(self):
+        now = datetime.utcnow()
+        node = Row(review_count=0, excellent_streak=0)
+        for score, minutes in [(0,10),(.2,10),(.4,60),(.6,360),(.8,1440)]:
+            nama.apply_review(node, score, now)
+            self.assertEqual(node.next_review_at-now, timedelta(minutes=minutes))
+        for days in (3,7,14,30,30):
+            nama.apply_review(node, 1, now)
+            self.assertEqual(node.next_review_at-now, timedelta(days=days))
+        node.strength = .8
+        nama.apply_review(node, 0, now)
+        self.assertEqual(node.strength, .32)
+        self.assertEqual(node.excellent_streak, 0)
+        later = now + timedelta(days=3)
+        decayed = nama.current_strength(node, later)
+        self.assertLess(decayed, .32)
+        nama.apply_review(node, 1, later)
+        self.assertAlmostEqual(node.strength, .4 * decayed + .6, places=5)
+
+    async def test_backfill_replays_scores_and_preserves_history(self):
+        now = datetime.utcnow()
+        old = Row(id=1, user_id="student", review_count=1, strength=.53, excellent_streak=0)
+        logs = MagicMock()
+        logs.scalars.return_value = [Row(node_id=1, user_id="student", score=0, reviewed_at=now)]
+        db = database(result([old]), logs)
+        db.flush = AsyncMock()
+        await nama.backfill_reviews(db)
+        self.assertEqual(old.strength, 0)
+        self.assertEqual(old.next_review_at, now + timedelta(minutes=10))
+        self.assertEqual(old.review_count, 1)
+        db.add.assert_not_called()
+
+    async def test_failed_topic_returns_same_day(self):
+        now = datetime.utcnow()
+        node = Row(id=1, label="SQL", review_count=0, excellent_streak=0)
+        nama.apply_review(node, 0, now-timedelta(minutes=11))
+        log = Row(node_id=1, reviewed_at=node.last_reviewed, score=0)
+        with patch.object(planner, "preferences_for", AsyncMock(return_value=PreferencesPayload())):
+            plan = await planner.get_study_plan_data(database(result([node]), result([log])), "student")
+        self.assertEqual(plan["recommendations"][0]["concept"], "SQL")
+        self.assertEqual(plan["upcoming"], [])
 
     async def test_missing_provider_never_grades_self_assessment(self):
         with patch.object(llm, "settings", Row(groq_api_key="")):
@@ -92,7 +135,7 @@ class LearningTests(IsolatedAsyncioTestCase):
 
 
     async def test_quiz_commit_then_plan(self):
-        node = Row(id=1, label="Flutter", quiz_score=0, review_count=0, strength=0)
+        node = Row(id=1, label="Flutter", quiz_score=0, review_count=0, strength=0, excellent_streak=0)
         response = MagicMock()
         response.scalar_one_or_none.return_value = node
         db = database(response, result([]), result([]))
@@ -102,7 +145,7 @@ class LearningTests(IsolatedAsyncioTestCase):
         self.assertGreater(saved["newStrength"], 0)
         log = db.add.call_args.args[0]
         log.reviewed_at = datetime.utcnow()
-        with patch.object(planner, "refresh_all_strengths", AsyncMock()), patch.object(
+        with patch.object(
             planner, "preferences_for", AsyncMock(return_value=PreferencesPayload())
         ):
             plan = await planner.get_study_plan_data(database(result([node]), result([log])), "student", True, 330)

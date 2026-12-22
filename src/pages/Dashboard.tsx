@@ -265,7 +265,10 @@ export function Dashboard({ onSearch, onNavigate }: DashboardProps) {
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-foreground font-medium text-sm md:text-base mb-0.5 md:mb-1">{review.concept}</p>
-                    <p className="text-xs md:text-sm text-muted-foreground">{review.time}</p>
+                    <p className="text-xs md:text-sm text-muted-foreground">{review.nextReviewAt
+                      ? Date.parse(review.nextReviewAt) <= Date.now() ? 'Due now'
+                        : new Date(review.nextReviewAt).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'})
+                      : review.time}</p>
                   </div>
                   <div className={`w-1.5 h-1.5 md:w-2 md:h-2 rounded-full ${
                     review.priority === 'critical' ? 'bg-destructive' :

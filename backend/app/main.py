@@ -9,6 +9,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.services.nama import backfill_reviews
 
 from app.config import settings
 from app.database import engine, Base
@@ -26,6 +28,10 @@ async def initialize_database():
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text(
+            "ALTER TABLE knowledge_nodes ADD COLUMN IF NOT EXISTS next_review_at TIMESTAMP, "
+            "ADD COLUMN IF NOT EXISTS excellent_streak INTEGER NOT NULL DEFAULT 0"
+        ))
         # Migration: add user_id columns if missing (for existing databases)
         for table in _MIGRATION_TABLES:
             await conn.execute(text(
@@ -37,6 +43,9 @@ async def initialize_database():
             await conn.execute(text(
                 f'CREATE INDEX IF NOT EXISTS "ix_{table}_user_id" ON "{table}"(user_id)'
             ))
+        async with AsyncSession(bind=conn) as session:
+            await backfill_reviews(session)
+            await session.commit()
 
 
 async def connect_database(app: FastAPI):

@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import KnowledgeNode, KnowledgeEdge, ReviewLog
 from app.services.llm import generate_insights_llm
-from app.services.nama import refresh_all_strengths
+from app.services.nama import current_strength
 
 
 def _retention_rate(nodes) -> int:
@@ -19,15 +19,14 @@ def _retention_rate(nodes) -> int:
 
 async def get_dashboard_data(db: AsyncSession, user_id: str) -> Dict:
     """Build full DashboardData object matching the frontend contract."""
-    await refresh_all_strengths(db, user_id)
     nodes = (await db.execute(select(KnowledgeNode).where(KnowledgeNode.user_id == user_id))).scalars().all()
 
     if not nodes:
         return _empty_dashboard()
 
     # Metrics
-    avg_strength = sum(n.strength or 0.0 for n in nodes) / len(nodes)
-    mastered = sum(1 for n in nodes if (n.strength or 0) >= 0.8)
+    avg_strength = sum(current_strength(n) for n in nodes) / len(nodes)
+    mastered = sum(1 for n in nodes if (current_strength(n)) >= 0.8)
     total_reviews = sum(n.review_count for n in nodes)
     streak = await _compute_streak(db, user_id)
 
@@ -46,32 +45,33 @@ async def get_dashboard_data(db: AsyncSession, user_id: str) -> Dict:
                 cat = new_cat
             else:
                 cat = "General"
-        cat_map.setdefault(cat, []).append(n.strength or 0.0)
+        cat_map.setdefault(cat, []).append(current_strength(n))
     knowledge_strength = [
         {"subject": cat, "score": round(sum(s) / len(s) * 100)}
         for cat, s in cat_map.items()
     ]
 
     # Weak areas — only nodes below 70% strength
-    sorted_nodes = sorted(nodes, key=lambda n: n.strength or 0.0)
-    weak_nodes = [n for n in sorted_nodes if (n.strength or 0) < 0.7][:10]
+    sorted_nodes = sorted(nodes, key=lambda n: current_strength(n))
+    weak_nodes = [n for n in sorted_nodes if (current_strength(n)) < 0.7][:10]
     weak_areas = []
     for n in weak_nodes:
-        s = round((n.strength or 0.0) * 100)
+        s = round((current_strength(n)) * 100)
         label = "Critical" if s < 30 else "Urgent" if s < 60 else "Review"
         weak_areas.append({"topic": n.label, "strength": s, "review": label})
 
-    # Upcoming reviews with real timing based on last_reviewed
+    # Show scheduled topics first, including strong topics.
     upcoming = []
-    for n in weak_nodes[:5]:
+    for n in sorted(nodes, key=lambda n: n.next_review_at or datetime.max)[:5]:
         upcoming.append({
             "concept": n.label,
-            "time": _review_timing(n.last_reviewed),
-            "priority": _priority(n.strength),
+            "time": _review_timing(n.next_review_at),
+            "nextReviewAt": n.next_review_at.isoformat() + "Z" if n.next_review_at else None,
+            "priority": _priority(current_strength(n)),
         })
 
     # AI-generated insight
-    node_summary = "; ".join(f"{n.label} ({n.strength:.0%})" for n in nodes[:20])
+    node_summary = "; ".join(f"{n.label} ({current_strength(n):.0%})" for n in nodes[:20])
     ai_insights = await generate_insights_llm(node_summary)
     ai_insight_text = ai_insights[0]["description"] if ai_insights else "Upload knowledge to get started."
 
@@ -92,14 +92,13 @@ async def get_dashboard_data(db: AsyncSession, user_id: str) -> Dict:
 
 async def get_insights_data(db: AsyncSession, user_id: str) -> Dict:
     """Build InsightsData matching the frontend contract."""
-    await refresh_all_strengths(db, user_id)
     nodes = (await db.execute(select(KnowledgeNode).where(KnowledgeNode.user_id == user_id))).scalars().all()
 
     if not nodes:
         return {"insights": [], "knowledgeCoverage": [], "learningPatterns": [], "subjectRetention": []}
 
     # AI-generated insights
-    node_summary = "; ".join(f"{n.label} (strength={n.strength:.0%}, reviews={n.review_count})" for n in nodes[:20])
+    node_summary = "; ".join(f"{n.label} (strength={current_strength(n):.0%}, reviews={n.review_count})" for n in nodes[:20])
     insights = await generate_insights_llm(node_summary)
 
     # Knowledge coverage by category (re-infer stale "general" categories)
@@ -114,7 +113,7 @@ async def get_insights_data(db: AsyncSession, user_id: str) -> Dict:
                 cat = new_cat
             else:
                 cat = "General"
-        cat_map.setdefault(cat, []).append(n.strength or 0.0)
+        cat_map.setdefault(cat, []).append(current_strength(n))
     knowledge_coverage = [
         {"subject": cat, "score": round(sum(s) / len(s) * 100)}
         for cat, s in cat_map.items()
@@ -176,7 +175,7 @@ async def get_topbar_metrics(db: AsyncSession, user_id: str) -> Dict:
     if not nodes:
         return {"knowledgeScore": "0%", "retentionRate": "0%", "studyStreak": "0 days"}
 
-    avg = sum(n.strength or 0.0 for n in nodes) / len(nodes)
+    avg = sum(current_strength(n) for n in nodes) / len(nodes)
     streak = await _compute_streak(db, user_id)
     return {
         "knowledgeScore": f"{round(avg * 100)}%",
@@ -191,7 +190,7 @@ async def get_ai_insight_cards(db: AsyncSession, user_id: str) -> List[Dict]:
     if not nodes:
         return [{"title": "Get Started", "description": "Upload your first document to begin building your knowledge graph.", "type": "info"}]
 
-    node_summary = "; ".join(f"{n.label} ({n.strength:.0%})" for n in nodes[:20])
+    node_summary = "; ".join(f"{n.label} ({current_strength(n):.0%})" for n in nodes[:20])
     return await generate_insights_llm(node_summary)
 
 
@@ -206,24 +205,14 @@ def _priority(strength: float | None) -> str:
     return "low"
 
 
-def _review_timing(last_reviewed: datetime | None) -> str:
-    """Human-readable time until next review based on spaced repetition."""
-    if last_reviewed is None:
-        return "Now"
-    now = datetime.now(timezone.utc)
-    if last_reviewed.tzinfo is None:
-        last_reviewed = last_reviewed.replace(tzinfo=timezone.utc)
-    days_since = (now - last_reviewed).total_seconds() / 86400
-    if days_since < 1:
-        return "Today"
-    elif days_since < 2:
-        return "Tomorrow"
-    elif days_since < 4:
-        return f"In {int(4 - days_since)} days"
-    elif days_since < 8:
-        return "This week"
-    else:
-        return "Overdue"
+def _review_timing(due: datetime | None) -> str:
+    if due is None:
+        return "New topic"
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=timezone.utc)
+    if due <= datetime.now(timezone.utc):
+        return "Due now"
+    return due.strftime("%d %b, %H:%M UTC")
 
 
 async def _learning_patterns_from_logs(db: AsyncSession, user_id: str) -> list:

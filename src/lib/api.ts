@@ -96,6 +96,7 @@ export interface WeakArea {
 }
 
 export interface UpcomingReview {
+  nextReviewAt?: string | null;
   concept: string;
   time: string;
   priority: 'critical' | 'high' | 'medium' | 'low';
@@ -229,6 +230,7 @@ export interface Milestone {
 }
 
 export interface StudyPlanData {
+  upcoming?: { concept: string; nextReviewAt: string }[];
   manualRequired?: boolean;
   recommendations: StudyRecommendation[];
   weekSchedule: WeekDay[];
@@ -371,6 +373,8 @@ export function getQuiz(concept: string, count: number = 5): Promise<QuizData> {
 
 export interface ReviewResult {
   success: boolean;
+  previousStrength?: number;
+  nextReviewAt?: string;
   newStrength: number;
   reviewCount: number;
   quizScore: number;

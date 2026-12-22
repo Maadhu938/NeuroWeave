@@ -1,5 +1,5 @@
 import { usePageData } from '@/hooks/usePageData';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { LottieIcon } from '@/components/AnimatedIcons';
 import { getStudyPlan } from '@/lib/api';
@@ -24,7 +24,16 @@ export function StudyPlanner({ onNavigate }: StudyPlannerProps) {
   const [reviewConcept, setReviewConcept] = useState<{ label: string; strength: number } | null>(null);
   const [saved, setSaved] = useState<{label: string; strength: number; date: string} | null>(null);
   const latest = saved?.date === new Date().toDateString() ? saved : null;
-  const todayRecommendations = recommendations.filter(rec => rec.concept !== latest?.label);
+  const todayRecommendations = recommendations;
+  const upcoming = data?.upcoming ?? [];
+  const nextDue = upcoming[0]?.nextReviewAt;
+  useEffect(() => {
+    if (!nextDue || error) return;
+    const delay = Math.max(1000, Date.parse(nextDue) - Date.now() + 500);
+    const timer = window.setTimeout(() => void refresh(() => getStudyPlan(!manualRequired)),
+      Math.min(delay, 86400000));
+    return () => window.clearTimeout(timer);
+  }, [nextDue, data, error, manualRequired, refresh]);
   const [selectedDay, setSelectedDay] = useState(todayIndex);
   const fetchPlan = (manual: boolean) => refresh(() => getStudyPlan(manual));
 
@@ -81,7 +90,7 @@ export function StudyPlanner({ onNavigate }: StudyPlannerProps) {
               </p>}
               {!todayRecommendations.length && !fetching && !error && (manualRequired ?
                 <p>Automatic planning is off. Select Generate Plan to plan this session.</p> :
-                stats.completed ? <p>All concepts reviewed today.</p> :
+                upcoming.length || stats.completed ? <p>No reviews due right now.</p> :
                 <button className="text-primary underline" onClick={() => onNavigate?.('upload')}>Upload knowledge to start planning</button>)}
               {todayRecommendations.map(rec => (
                 <div key={rec.concept}
@@ -111,6 +120,18 @@ export function StudyPlanner({ onNavigate }: StudyPlannerProps) {
               ))}
             </div>
           </motion.div>
+
+          {upcoming.length > 0 && <section className="soft-card p-4 md:p-6">
+            <h2 className="text-lg font-semibold mb-3">Upcoming reviews</h2>
+            <ul className="max-h-72 overflow-auto divide-y divide-border">
+              {upcoming.map(item => <li key={item.concept} className="flex flex-wrap justify-between gap-2 py-3">
+                <strong className="break-words">{item.concept}</strong>
+                <time className="text-primary" dateTime={item.nextReviewAt}>
+                  {new Date(item.nextReviewAt).toLocaleString(undefined, {dateStyle:'medium', timeStyle:'short'})}
+                </time>
+              </li>)}
+            </ul>
+          </section>}
 
           {/* Week Calendar */}
           <motion.div
