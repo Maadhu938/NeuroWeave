@@ -23,7 +23,9 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
   const [questionCount, setQuestionCount] = useState(5);
   const [started, setStarted] = useState(false);
 
+  const [quizError, setQuizError] = useState('');
   const startQuiz = () => {
+    setQuizError('');
     setStarted(true);
     setLoading(true);
     setCurrentQ(0);
@@ -34,7 +36,10 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
     setResultStrength(null);
     getQuiz(concept, questionCount)
       .then((data) => setQuestions(data.questions))
-      .catch(() => setQuestions([]))
+      .catch(() => {
+        setQuestions([]);
+        setQuizError('We could not prepare this quiz. Please try again later.');
+      })
       .finally(() => setLoading(false));
   };
 
@@ -66,6 +71,7 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
     const score = questions.length > 0 ? correctCount / questions.length : 0;
     try {
       const result = await submitReview(concept, score);
+      if (!result.success || !Number.isFinite(result.newStrength)) throw new Error();
       setResultStrength(result.newStrength);
       onComplete?.(result.newStrength);
     } catch {
@@ -82,13 +88,13 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
-        onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+        onClick={(e) => { if (!submitting && e.target === e.currentTarget) onClose(); }}
       >
         <motion.div
-          initial={{ scale: 0.9, opacity: 0, y: 30 }}
-          animate={{ scale: 1, opacity: 1, y: 0 }}
-          exit={{ scale: 0.9, opacity: 0, y: 30 }}
-          transition={{ type: 'spring', stiffness: 300, damping: 25 }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.14, ease: 'easeOut' }}
           className="glass-panel-strong rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto shadow-2xl"
         >
           {/* Header */}
@@ -104,7 +110,7 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
                 <p className="text-xs text-muted-foreground">Current strength: {strength}%</p>
               </div>
             </div>
-            <button onClick={onClose} className="p-2 rounded-lg hover:bg-[rgba(255,255,255,0.1)] transition-colors">
+            <button disabled={submitting} onClick={onClose} className="p-2 rounded-lg hover:bg-[rgba(255,255,255,0.1)] transition-colors">
               <div className="w-5 h-5">
                 <LottieIcon name="x" size={20} />
               </div>
@@ -155,8 +161,9 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
             {/* No questions */}
             {started && !loading && questions.length === 0 && (
               <div className="text-center py-12 text-muted-foreground">
-                <p>Could not generate questions for this concept.</p>
-                <button onClick={onClose} className="mt-4 px-4 py-2 bg-primary/15 text-primary rounded-lg text-sm">
+                <p role="alert">{quizError || 'Could not generate questions for this concept.'}</p>
+                <button onClick={startQuiz} className="mr-4 text-primary underline">Retry</button>
+                <button disabled={submitting} onClick={onClose} className="mt-4 px-4 py-2 bg-primary/15 text-primary rounded-lg text-sm">
                   Close
                 </button>
               </div>
@@ -189,8 +196,8 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
 
                     if (answered) {
                       if (idx === question.correctIndex) {
-                        borderColor = 'border-[#00FFA3]';
-                        bg = 'bg-[rgba(0,255,163,0.1)]';
+                        borderColor = 'border-[#30CFFB]';
+                        bg = 'bg-[rgba(48,207,251,0.1)]';
                       } else if (idx === selected) {
                         borderColor = 'border-[#FF4D6D]';
                         bg = 'bg-[rgba(255,77,109,0.1)]';
@@ -235,7 +242,7 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
                     animate={{ opacity: 1, y: 0 }}
                     className={`p-3 rounded-lg border text-sm ${
                       isCorrect
-                        ? 'bg-[rgba(0,255,163,0.05)] border-[rgba(0,255,163,0.2)] text-[#00FFA3]'
+                        ? 'bg-[rgba(48,207,251,0.05)] border-[rgba(48,207,251,0.2)] text-[#30CFFB]'
                         : 'bg-[rgba(255,77,109,0.05)] border-[rgba(255,77,109,0.2)] text-destructive'
                     }`}
                   >
@@ -302,22 +309,23 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
                     Updating strength…
                   </div>
                 ) : resultStrength !== null ? (
-                  <div className="bg-[rgba(0,255,163,0.1)] border border-[rgba(0,255,163,0.2)] rounded-lg p-4">
+                  <div className="bg-[rgba(48,207,251,0.1)] border border-[rgba(48,207,251,0.2)] rounded-lg p-4">
                     <p className="text-sm text-muted-foreground mb-1">Updated Memory Strength</p>
                     <div className="flex items-center justify-center gap-3">
                       <span className="text-muted-foreground line-through">{strength}%</span>
                       <div className="w-4 h-4">
                         <LottieIcon name="arrowRight" size={16} />
                       </div>
-                      <span className="text-2xl font-bold text-[#00FFA3]">{resultStrength}%</span>
+                      <span className="text-2xl font-bold text-[#30CFFB]">{resultStrength}%</span>
                     </div>
                   </div>
-                ) : null}
+                ) : <p role="alert">Could not confirm your review was saved. Check your planner before retrying.</p>}
 
                 <div className="flex gap-3">
                   <motion.button
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.98 }}
+                    disabled={submitting}
                     onClick={() => {
                       setStarted(false);
                       setFinished(false);
@@ -336,7 +344,7 @@ export function ReviewQuiz({ concept, strength, onClose, onComplete }: ReviewQui
                   <motion.button
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.98 }}
-                    onClick={onClose}
+                    disabled={submitting} onClick={onClose}
                     className="flex-1 py-3 bg-gradient-to-r from-primary to-accent text-white rounded-lg"
                   >
                     Done

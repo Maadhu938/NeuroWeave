@@ -1,4 +1,9 @@
-from contextlib import asynccontextmanager
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
+
+from asyncpg import PostgresError
+from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,10 +17,11 @@ from app.api import dashboard, insights, knowledge_graph, upload, study_planner,
 
 
 _MIGRATION_TABLES = ("knowledge_nodes", "knowledge_edges", "review_logs", "upload_records")
+_DB_ERRORS = (OSError, asyncio.TimeoutError, PoolTimeout, DBAPIError, PostgresError)
+logger = logging.getLogger("uvicorn.error")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+async def initialize_database():
     # Startup: create tables & enable pgvector
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
@@ -31,9 +37,52 @@ async def lifespan(app: FastAPI):
             await conn.execute(text(
                 f'CREATE INDEX IF NOT EXISTS "ix_{table}_user_id" ON "{table}"(user_id)'
             ))
-    yield
-    # Shutdown
-    await engine.dispose()
+
+
+async def connect_database(app: FastAPI):
+    delay = 3
+    while True:
+        try:
+            await initialize_database()
+        except _DB_ERRORS as exc:
+            cause = getattr(exc, "orig", exc)
+            code = getattr(cause, "sqlstate", None) or getattr(cause, "winerror", None)
+            if "tenant/user" in str(cause).lower() or "tenant or user" in str(cause).lower():
+                app.state.database_hint = (
+                    "Supabase could not match the project. Check project status and copy "
+                    "the Session pooler host and username from Connect into backend/.env, "
+                    "then restart the backend."
+                )
+                delay = 30
+            else:
+                app.state.database_hint = "Check backend/.env, database access and connectivity."
+            logger.warning(
+                "Database unavailable (%s, code %s). %s Retrying in %d seconds.",
+                type(cause).__name__, code or "unknown", app.state.database_hint, delay,
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
+        else:
+            app.state.database_ready = True
+            logger.info("Database connected and schema ready.")
+            return
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.database_ready = False
+    app.state.database_hint = "Connecting to database."
+    task = asyncio.create_task(connect_database(app))
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            with suppress(asyncio.CancelledError):
+                await task
+        finally:
+            app.state.database_ready = False
+            await engine.dispose()
 
 
 app = FastAPI(
@@ -44,6 +93,18 @@ app = FastAPI(
     docs_url=None if settings.environment == "production" else "/docs",
     redoc_url=None,
 )
+
+@app.middleware("http")
+async def wait_for_database(request: Request, call_next):
+    if (request.url.path.startswith("/api/") and request.method != "OPTIONS"
+            and not request.app.state.database_ready):
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database unavailable. The server is reconnecting. Please try again shortly."},
+            headers={"Retry-After": "5"},
+        )
+    return await call_next(request)
+
 
 # CORS
 app.add_middleware(
@@ -66,16 +127,9 @@ async def security_headers(request: Request, call_next):
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    """Catch unhandled exceptions. Dev mode shows traceback."""
-    import logging, traceback
-    logger = logging.getLogger("neuroweave")
-    logger.error("Unhandled error on %s: %s", request.url.path, exc, exc_info=True)
-    
-    if settings.environment != "production":
-        return JSONResponse(
-            status_code=500, 
-            content={"detail": str(exc), "traceback": traceback.format_exc()}
-        )
+    """Keep diagnostic details in server logs only."""
+    import logging
+    logging.getLogger("neuroweave").exception("Unhandled error on %s", request.url.path)
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 # Register routes
@@ -95,4 +149,19 @@ app.include_router(notifications.router)
 @app.get("/health")
 @app.head("/health")
 async def health():
-    return {"status": "ok"}
+    if app.state.database_ready:
+        try:
+            async with engine.connect() as connection:
+                await asyncio.wait_for(connection.execute(text("SELECT 1")), timeout=3)
+            return {"status": "ok", "database": "connected"}
+        except _DB_ERRORS:
+            pass
+    status = {"status": "degraded", "database": "unavailable"}
+    if settings.environment != "production" and not app.state.database_ready:
+        status["detail"] = app.state.database_hint
+    return JSONResponse(status_code=503, content=status)
+
+
+@app.get("/live")
+async def live():
+    return {"status": "running"}

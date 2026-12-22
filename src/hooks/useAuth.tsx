@@ -1,3 +1,4 @@
+import { clearPageData } from './usePageData';
 import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import {
   onAuthStateChanged,
@@ -28,6 +29,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
+      clearPageData();
       setUser(user);
       setLoading(false);
     });

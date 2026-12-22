@@ -1,0 +1,136 @@
+// Run after npm run build with Playwright available (BROWSER_CHANNEL=msedge for Edge).
+const { chromium } = require('playwright');
+const path = require('node:path');
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+
+async function run() {
+  const { build } = await import('vite');
+  const entry = path.resolve('test-entry.tsx').replaceAll('\\','/');
+  const source = [
+      "import { createRoot } from 'react-dom/client'; import { useState } from 'react';",
+      ...['StudyPlanner','BrainMap','UploadKnowledge','AskYourBrain'].map(name =>
+        "import { "+name+" } from './src/pages/"+name+"';"),
+      "import { MemoryHeatmap } from './src/components/MemoryHeatmap';",
+      "const Page = {MemoryHeatmap,StudyPlanner,BrainMap,UploadKnowledge,AskYourBrain}[location.hash.slice(1)];",
+      "function App(){const [query,setQuery]=useState(''); return <Page query={query} setQuery={setQuery}/>}",
+      "createRoot(document.querySelector('main')).render(<App/>);",
+    ].join('\n');
+  const bundle = await build({
+    configFile:false,envFile:false,logLevel:'error',esbuild:{jsx:'automatic'},
+    resolve:{alias:{'@':path.resolve('src')}},
+    define:{'import.meta.env.VITE_API_URL':"'http://localhost'"},
+    build:{write:false,rollupOptions:{input:entry,output:{format:'iife',inlineDynamicImports:true}}},
+    plugins:[{name:'test-fixtures',enforce:'pre',
+      resolveId(id){if(id===entry)return id;if(id.endsWith('/lib/firebase'))return '\0auth'},
+      load(id){if(id===entry)return source;if(id==='\0auth')return 'export const auth={currentUser:null}'}
+    }],
+  });
+  const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || (process.platform==='win32' ? 'msedge' : undefined)});
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const errors=[];
+    page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
+    const css = fs.readFileSync('dist/assets/'+fs.readdirSync('dist/assets').find(f=>f.endsWith('.css')),'utf8');
+    let saved=false, submissions=0, failSave=false;
+    const nodes=['Flutter','Dart','Hive'].map((label,i)=>({id:String(i),label,category:'General',strength:0,
+      connections:i===2?[]:[String(1-i)], relations:{0:'used by',1:'uses'}}));
+    await page.route('**/*',async route=>{
+      const path=new URL(route.request().url()).pathname;
+      if(path==='/') return route.fulfill({contentType:'text/html',body:'<style>'+css+'</style><main></main>'});
+      if(path==='/api/review/submit'){
+        if(failSave) return route.fulfill({status:500,json:{detail:"Hugging Face HTTP 402"}});
+        submissions++;
+        await new Promise(r=>setTimeout(r,800));
+        saved=true;
+      }
+      const data={
+        '/api/memory/heatmap':[
+          {topic:'Flutter',strength:0,category:'critical'},
+          {topic:'Dart',strength:82,category:'moderate'},
+          {topic:'Hive',strength:100,category:'strong'},
+        ],
+        '/api/knowledge-graph':{nodes},
+        '/api/uploads/recent':[],
+        '/api/upload/text':{concepts:['Flutter','Dart'],relationshipsFound:1,warnings:['Hugging Face HTTP 402. Retry after BGE recovers.']},
+        '/api/ask':{answer:'## Notes\n\n| Topic | Use |\n|---|---|\n| **Dart** | Code |\n\n'+'Long answer.\n\n'.repeat(60)},
+        '/api/study-plan':{recommendations:saved?[]:[{concept:'Flutter',priority:'critical',strength:0,time:'15 min'}],
+          stats:{completed:Number(saved),totalReviews:Number(saved),remainingMinutes:0,avgScore:0},weekSchedule:[],milestones:[]},
+        '/api/review/quiz':{questions:[{question:'What language?',options:['Dart','Java'],correctIndex:0}]},
+        '/api/review/submit':{success:true,newStrength:82},
+      };
+      return data[path]?route.fulfill({json:data[path]}):route.abort();
+    });
+    async function open(name){
+      await page.goto('http://localhost/?page='+name+'#'+name);
+      await page.addScriptTag({content:bundle.output[0].code});
+    }
+    await open('MemoryHeatmap');
+    const bars=page.getByRole('progressbar');
+    await bars.last().waitFor();
+    await page.waitForFunction(()=>document.querySelector('[aria-valuenow="100"]')?.firstElementChild.style.width==='100%');
+    for(const dark of [false,true]){
+      await page.evaluate(mode=>document.documentElement.classList.toggle('dark',mode),dark);
+      const tracks=await bars.evaluateAll(items=>items.map(el=>({
+        bg:getComputedStyle(el).backgroundColor, text:el.textContent,
+        width:el.clientWidth, height:el.clientHeight,
+        percent:Math.round(100*el.firstElementChild.clientWidth/el.clientWidth),
+      })));
+      assert.deepEqual(tracks.map(t=>t.percent),[0,82,100]);
+      assert(tracks.every(t=>t.width===tracks[0].width && t.height>0 && !t.text && t.bg!=='rgba(0, 0, 0, 0)'));
+    }
+    console.log('PASS light and dark heatmap tracks at 0%, 82% and 100%');
+    await open('StudyPlanner');
+    await page.getByLabel('Start review for Flutter').click();
+    await page.getByText('Start Quiz').click();
+    await page.getByText('Dart',{exact:true}).click();
+    await page.getByText('Finish Review').click();
+    const done=page.getByText('Done',{exact:true});
+    await done.waitFor();
+    assert(await done.isDisabled());
+    await done.click();
+    await page.getByText('All concepts reviewed today.').waitFor();
+    assert.equal(await page.getByLabel('Start review for Flutter').count(),0);
+    assert.equal(submissions,1);
+    console.log('PASS delayed quiz save and planner refresh');
+    saved=false;
+    failSave=true;
+    await open('StudyPlanner');
+    await page.getByLabel('Start review for Flutter').click();
+    await page.getByText('Start Quiz').click();
+    await page.getByText('Dart',{exact:true}).click();
+    await page.getByText('Finish Review').click();
+    await page.getByText(/Could not confirm/).waitFor();
+    await done.click();
+    await page.getByLabel('Start review for Flutter').waitFor();
+    assert.doesNotMatch(await page.locator('main').innerText(),/402|BGE|Hugging Face/);
+    console.log('PASS failed save leaves review pending');
+    await open('UploadKnowledge');
+    await page.locator('textarea').fill('Flutter uses Dart. '.repeat(5));
+    await page.getByText('Process Text').click();
+    await page.getByText('Upload complete').waitFor();
+    assert.doesNotMatch(await page.locator('main').innerText(),/402|BGE|Hugging Face/);
+    console.log('PASS upload status');
+    await open('BrainMap');
+    await page.getByText('uses',{exact:true}).waitFor();
+    const input=page.getByRole('searchbox');
+    await input.fill('Hive');
+    await input.press('Enter');
+    await page.getByText('Explore other topics').waitFor();
+    assert.equal(await page.locator('select').count(),0);
+    console.log('PASS graph picker and isolated topic');
+    await page.setViewportSize({width:390,height:800});
+    await open('AskYourBrain');
+    await page.locator('textarea').fill('Summarize my notes');
+    await page.locator('textarea').press('Enter');
+    await page.locator('table td strong').waitFor();
+    assert.equal(await page.locator('table th').count(),2);
+    const pane=page.locator('.overscroll-contain');
+    await page.waitForTimeout(850);
+    assert(await pane.evaluate(el=>el.scrollHeight>el.clientHeight && el.scrollTop<100 && el.scrollWidth<=el.clientWidth));
+    assert.deepEqual(errors,[]);
+    console.log('PASS mobile table, wrapping and scroll position');
+  } finally {await browser.close()}
+}
+run().catch(e=>{console.error(e);process.exitCode=1});

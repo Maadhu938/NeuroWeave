@@ -1,7 +1,7 @@
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '@/hooks/useAuth';
 import { LottieIcon } from './AnimatedIcons';
-import { BarChart3, BookOpenCheck, CalendarDays, LayoutDashboard, LogOut, MessageCircleQuestion, Network, Settings, UploadCloud, X } from 'lucide-react';
+import { BarChart3, BookOpenCheck, CalendarDays, LayoutDashboard, LogOut, MessageCircleQuestion, Network, Settings, UploadCloud, X } from '@/components/Symbols';
 
 interface SidebarProps {
   currentPage: string;
@@ -32,13 +32,8 @@ export function Sidebar({ currentPage, onNavigate, open, onClose }: SidebarProps
     <>
       <div className="p-5 md:p-6 flex items-center justify-between">
         <div className="flex items-center gap-3">
-            <div className="relative grid h-12 w-12 place-items-center rounded-2xl bg-primary/15 ring-1 ring-primary/20">
-            <LottieIcon name="neuroweave" size={36} />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-sidebar-foreground">Neuroweave</h1>
-            <p className="text-xs text-muted-foreground">AI learning desk</p>
-          </div>
+          <LottieIcon name="neuroweave" size={36} />
+          <span className="wordmark text-foreground">Neuroweave</span>
         </div>
         <button onClick={onClose} className="md:hidden p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors" aria-label="Close menu">
           <X className="h-5 w-5" />
@@ -58,17 +53,15 @@ export function Sidebar({ currentPage, onNavigate, open, onClose }: SidebarProps
               whileHover={{ x: 2 }}
               whileTap={{ scale: 0.98 }}
               className={`
-                group w-full flex items-center gap-3 px-4 py-3 rounded-[1.35rem] transition-all duration-200
+                group w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200
                 ${isActive 
-                  ? 'bg-primary/15 text-primary font-semibold shadow-sm ring-1 ring-primary/10' 
+                  ? 'bg-primary/10 text-primary font-semibold'
                   : 'text-muted-foreground hover:bg-muted/75 hover:text-foreground'
                 }
               `}
             >
-              <div className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl transition-colors ${isActive ? 'bg-primary text-primary-foreground' : 'bg-muted/70 text-muted-foreground group-hover:text-foreground'}`}>
-                <Icon className="h-[18px] w-[18px]" />
-              </div>
-              <span className="text-sm">{item.label}</span>
+              <Icon className="h-5 w-5 shrink-0" />
+              <span className="text-base">{item.label}</span>
               {isActive && (
                 <motion.div
                   layoutId="activeIndicator"
@@ -81,13 +74,12 @@ export function Sidebar({ currentPage, onNavigate, open, onClose }: SidebarProps
       </nav>
 
       <div className="p-4 space-y-3">
-        <div className="soft-tile p-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+        <button className="soft-tile w-full p-4 text-left hover:border-primary" onClick={() => handleNav('planner')}>
+          <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
             <BookOpenCheck className="h-4 w-4 text-primary" />
-            Review Ready
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">Your study space is synced and ready.</p>
-        </div>
+            Open review plan
+          </span>
+        </button>
         {user && (
           <div className="flex items-center gap-3 rounded-xl px-2 py-2">
             <div className="grid h-9 w-9 place-items-center rounded-full bg-primary/12">

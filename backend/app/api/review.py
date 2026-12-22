@@ -1,6 +1,6 @@
 """Review / Quiz API — generate quiz questions for a concept and record review results."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -43,7 +43,12 @@ async def generate_quiz(
         return {"questions": [], "concept": body.concept, "strength": 0}
 
     num_questions = max(1, min(body.count, 15))  # clamp between 1 and 15
-    questions = await generate_quiz_llm(node.label, node.content, count=num_questions)
+    try:
+        questions = await generate_quiz_llm(node.label, node.content, count=num_questions)
+    except RuntimeError as exc:
+        raise HTTPException(503, "We could not prepare this quiz. Please try again later.") from exc
+    if not questions:
+        raise HTTPException(503, "We could not prepare this quiz. Please try again later.")
     return {
         "questions": questions,
         "concept": node.label,
@@ -66,13 +71,13 @@ async def submit_review(
     )).scalar_one_or_none()
 
     if not node:
-        return {"success": False, "message": "Concept not found"}
+        raise HTTPException(404, "Concept not found")
 
     # Update node stats
     node.review_count += 1
     # Weighted running average for quiz score
     old_score = node.quiz_score or 0.0
-    node.quiz_score = round(old_score * 0.7 + body.score * 0.3, 3)
+    node.quiz_score = body.score if node.review_count == 1 else round(old_score * 0.7 + body.score * 0.3, 3)
     node.last_reviewed = datetime.utcnow()
 
     # Log the review

@@ -19,7 +19,7 @@ class KnowledgeNode(Base):
     label = Column(String(255), nullable=False)
     category = Column(String(100), nullable=False, default="general")
     content = Column(Text, nullable=False)
-    embedding = Column(Vector(384))  # all-MiniLM-L6-v2 produces 384-d vectors
+    embedding = Column(Vector(384))  # BAAI/bge-small-en-v1.5 produces 384-d vectors
     strength = Column(Float, default=0.0)
     review_count = Column(Integer, default=0)
     quiz_score = Column(Float, default=0.0)

@@ -15,7 +15,7 @@ async def knowledge_graph(user: dict = Depends(get_current_user), db: AsyncSessi
     return await get_graph_data(db, user["uid"])
 
 
-@router.delete("/api/knowledge-graph/node/{label}")
+@router.delete("/api/knowledge-graph/node/{label:path}")
 async def delete_node(label: str, user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Delete a single knowledge node and its edges/reviews by label."""
     node = (await db.execute(

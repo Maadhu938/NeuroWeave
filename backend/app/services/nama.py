@@ -118,28 +118,17 @@ async def decay_curve(db: AsyncSession, concept: str, user_id: str) -> List[dict
         select(KnowledgeNode).where(KnowledgeNode.label == concept, KnowledgeNode.user_id == user_id)
     )).scalar_one_or_none()
 
-    base_strength = node.strength if node else 0.5
+    if not node:
+        return []
 
-    real_review_days = set()
-    if node:
-        logs = (await db.execute(
-            select(ReviewLog.reviewed_at).where(ReviewLog.user_id == user_id)
-        )).scalars().all()
-        first_created = node.created_at or datetime.utcnow()
-        for log in logs:
-            days_since = max(0, (log - first_created).total_seconds() / 86400)
-            if days_since <= 31:
-                real_review_days.add(int(days_since))
-
-    optimal_days = {1, 3, 7, 14, 21}
-
+    # Forecast from today's strength, with no assumed future reviews.
+    base_strength = node.strength or 0.0
+    elapsed = max(0.0, (datetime.utcnow() - node.last_reviewed).total_seconds() / 86400) if node.last_reviewed else 0
+    initial_decay = _clamp(math.log1p(elapsed) / 5.0)
     points = []
     for day in range(31):
-        is_real_review = day in real_review_days
-        is_optimal = day in optimal_days and not is_real_review
-        reviewed = is_real_review or is_optimal
-        boost = 0.12 if is_real_review else (0.08 if is_optimal else 0.0)
-        decay = math.log(day + 1) / 5.0
-        strength = _clamp(base_strength - (W4_DECAY * decay) + boost)
-        points.append({"day": day, "strength": round(strength, 3), "reviewed": reviewed})
+        extra_decay = _clamp(math.log1p(elapsed + day) / 5.0) - initial_decay
+        strength = _clamp(base_strength - W4_DECAY * extra_decay)
+        points.append({"day": day, "strength": round(strength, 3),
+                       "reviewed": False, "reviewCount": node.review_count})
     return points

@@ -7,13 +7,14 @@ const promiseCache = new Map<string, Promise<any>>();
 
 async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
   const isReadRequest = !options || !options.method || options.method === 'GET';
-  const cacheKey = `${endpoint}:${options?.method || 'GET'}:${JSON.stringify(options?.body || '')}`;
+  const cacheKey = `${auth.currentUser?.uid}:${endpoint}:${options?.method || 'GET'}:${JSON.stringify(options?.body || '')}`;
 
   if (isReadRequest && promiseCache.has(cacheKey)) {
     return promiseCache.get(cacheKey);
   }
 
-  const fetchPromise = (async () => {
+  let fetchPromise!: Promise<T>;
+  fetchPromise = (async () => {
     try {
       const url = `${API_BASE_URL}${endpoint}`;
       const token = await auth.currentUser?.getIdToken();
@@ -21,7 +22,7 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
       const isFormData = restOptions.body instanceof FormData;
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+      const timeoutId = setTimeout(() => controller.abort(), isReadRequest ? REQUEST_TIMEOUT : 120_000);
 
       try {
         const response = await fetch(url, {
@@ -35,11 +36,11 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
         });
 
         if (!response.ok) {
-          let message = `API error: ${response.status} ${response.statusText}`;
+          let message = 'We could not complete your request. Please try again.';
           try {
             const data = await response.json();
             const detail = (data as any)?.detail || (data as any)?.message;
-            if (typeof detail === 'string' && detail.trim().length > 0) {
+            if (response.status < 500 && typeof detail === 'string' && detail.trim() && !/groq|hugging\s*face|\bBGE\b|HTTP \d+|api[_ ]?key|traceback/i.test(detail)) {
               message = detail;
             }
           } catch {
@@ -48,12 +49,17 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
           throw new Error(message);
         }
 
-        return await response.json();
+        const data = await response.json();
+        if (!isReadRequest && !['/api/ask', '/api/review/quiz'].includes(endpoint)) {
+          promiseCache.clear();
+          window.dispatchEvent(new CustomEvent('neuroweave:updated', { detail: options?.method }));
+        }
+        return data;
       } finally {
         clearTimeout(timeoutId);
       }
     } finally {
-      if (isReadRequest) promiseCache.delete(cacheKey);
+      if (isReadRequest && promiseCache.get(cacheKey) === fetchPromise) promiseCache.delete(cacheKey);
     }
   })();
 
@@ -136,6 +142,8 @@ export function getInsights(): Promise<InsightsData> {
 // ── Knowledge Graph (Brain Map) ────────────────────────────
 
 export interface GraphNode {
+  evidence?: Record<string, string>;
+  relations?: Record<string, string>;
   id: string;
   label: string;
   x: number;
@@ -162,6 +170,7 @@ export function deleteKnowledgeNode(label: string): Promise<{ success: boolean; 
 // ── Upload Knowledge ───────────────────────────────────────
 
 export interface UploadResult {
+  warnings?: string[];
   concepts: string[];
   relationshipsFound: number;
 }
@@ -206,6 +215,7 @@ export interface StudyRecommendation {
 }
 
 export interface WeekDay {
+  reviews?: { concept: string; score: number | null }[];
   day: string;
   sessions: number;
   completed: number;
@@ -219,19 +229,20 @@ export interface Milestone {
 }
 
 export interface StudyPlanData {
+  manualRequired?: boolean;
   recommendations: StudyRecommendation[];
   weekSchedule: WeekDay[];
   milestones: Milestone[];
   stats: {
     totalReviews: number;
     completed: number;
-    timeSpent: string;
+    remainingMinutes: number;
     avgScore: number;
   };
 }
 
-export function getStudyPlan(): Promise<StudyPlanData> {
-  return request<StudyPlanData>('/api/study-plan');
+export function getStudyPlan(manual = false): Promise<StudyPlanData> {
+  return request<StudyPlanData>(`/api/study-plan?manual=${manual}&offset=${-new Date().getTimezoneOffset()}`);
 }
 
 // ── Ask Your Brain ─────────────────────────────────────────
@@ -266,6 +277,7 @@ export interface DecayDataPoint {
   day: number;
   strength: number;
   reviewed: boolean;
+  reviewCount?: number;
 }
 
 export function getMemoryDecay(concept: string): Promise<DecayDataPoint[]> {

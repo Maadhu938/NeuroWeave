@@ -15,45 +15,20 @@ import { PrivacyPolicy } from '@/pages/PrivacyPolicy';
 import { CookieConsent } from '@/components/CookieConsent';
 import { useAuth } from '@/hooks/useAuth';
 
-const THEME_KEY = 'neuroweave_theme';
-type Theme = 'light' | 'dark' | 'system';
-
-function applyTheme(theme: Theme) {
-  const root = document.documentElement;
-  root.classList.remove('light', 'dark');
-
-  if (theme === 'system') {
-    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    root.classList.add(dark ? 'dark' : 'light');
-    return;
-  }
-
-  root.classList.add(theme);
-}
+import { watchTheme } from '@/lib/theme';
 
 export default function App() {
   const { user, loading } = useAuth();
   const [currentPage, setCurrentPage] = useState(user ? 'dashboard' : 'landing');
+  const [query, setQuery] = useState('');
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    if (currentPage !== 'brain-map') setQuery('');
+  }, [currentPage]);
+  const [signUp, setSignUp] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  useEffect(() => {
-    const storedTheme = (localStorage.getItem(THEME_KEY) as Theme) || 'system';
-    applyTheme(storedTheme);
-
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const handleThemeChange = () => {
-      const nextTheme = (localStorage.getItem(THEME_KEY) as Theme) || 'system';
-      applyTheme(nextTheme);
-    };
-
-    media.addEventListener('change', handleThemeChange);
-    window.addEventListener('neuroweave:themeChanged', handleThemeChange);
-
-    return () => {
-      media.removeEventListener('change', handleThemeChange);
-      window.removeEventListener('neuroweave:themeChanged', handleThemeChange);
-    };
-  }, []);
+  useEffect(watchTheme, []);
 
   // When auth finishes loading, redirect logged-in users to dashboard
   useEffect(() => {
@@ -82,13 +57,8 @@ export default function App() {
     return (
       <div className="min-h-screen min-h-[100dvh] app-surface">
         <LandingPage 
-          onGetStarted={() => {
-            if (user) {
-              setCurrentPage('dashboard');
-            } else {
-              setCurrentPage('login');
-            }
-          }}
+          onGetStarted={() => { setSignUp(true); setCurrentPage('login'); }}
+          onSignIn={() => { setSignUp(false); setCurrentPage('login'); }}
           onViewDemo={() => {
             const features = document.getElementById('landing-features');
             if (features) {
@@ -104,7 +74,7 @@ export default function App() {
   if (currentPage === 'login' || (!user && currentPage !== 'landing')) {
     return (
       <div className="min-h-screen min-h-[100dvh] app-surface">
-        <LoginPage onSuccess={() => setCurrentPage('dashboard')} />
+        <LoginPage initialSignUp={signUp} onBack={() => setCurrentPage('landing')} onSuccess={() => setCurrentPage('dashboard')} />
       </div>
     );
   }
@@ -112,9 +82,9 @@ export default function App() {
   const renderPage = () => {
     switch (currentPage) {
       case 'dashboard':
-        return <Dashboard onNavigate={setCurrentPage} />;
+        return <Dashboard onSearch={value => { setQuery(value); setCurrentPage('brain-map'); }} onNavigate={setCurrentPage} />;
       case 'brain-map':
-        return <BrainMap onNavigate={setCurrentPage} />;
+        return <BrainMap query={query} setQuery={setQuery} onNavigate={setCurrentPage} />;
       case 'upload':
         return <UploadKnowledge onNavigate={setCurrentPage} />;
       case 'insights':
@@ -143,30 +113,13 @@ export default function App() {
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
       />
-      <TopBar onMenuToggle={() => setSidebarOpen(prev => !prev)} onNavigate={setCurrentPage} />
+      <TopBar onSearch={value => { setQuery(value); setCurrentPage('brain-map'); }} onMenuToggle={() => setSidebarOpen(prev => !prev)} onNavigate={setCurrentPage} />
       <main
-        className="relative md:ml-72 p-4 md:p-6 xl:p-8"
-        style={{ paddingTop: 'var(--topbar-height, 96px)' }}
+        className="relative md:ml-72 px-4 pb-4 md:px-6 xl:px-8 pt-[88px] md:pt-[100px]"
       >
         {renderPage()}
       </main>
       <CookieConsent onNavigate={setCurrentPage} />
     </div>
   );
-}
-
-// Keep the main content clear of the fixed TopBar by measuring its height
-// and exposing it as a CSS variable `--topbar-height` that `main` uses.
-{ /* eslint-disable-next-line no-sequence */ }
-if (typeof window !== 'undefined') {
-  const updateTopbarHeight = () => {
-    const el = document.querySelector('.nn-topbar') as HTMLElement | null;
-    if (!el) return;
-    const h = Math.ceil(el.getBoundingClientRect().height);
-    document.documentElement.style.setProperty('--topbar-height', `${h}px`);
-  };
-
-  window.addEventListener('resize', updateTopbarHeight);
-  // initial call (defer so React mount has run)
-  setTimeout(updateTopbarHeight, 0);
 }

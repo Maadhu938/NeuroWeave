@@ -4,9 +4,12 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "backend": "cd backend && .\\venv\\Scripts\\python.exe -m uvicorn app.main:app --port 8000",
+    "check:models": "cd backend && .\\venv\\Scripts\\python.exe check_models.py",
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:ui": "node tests/workspace.cjs"
   },
   "dependencies": {
     "@lottiefiles/dotlottie-react": "^0.19.12",
@@ -15,14 +18,14 @@
     "clsx": "2.1.1",
     "firebase": "^12.10.0",
     "lottie-react": "^2.4.1",
-    "lucide-react": "0.487.0",
     "motion": "12.23.24",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-markdown": "^10.1.0",
     "recharts": "2.15.2",
     "tailwind-merge": "3.2.0",
-    "tw-animate-css": "1.3.8"
+    "tw-animate-css": "1.3.8",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.1.12",
@@ -31,6 +34,7 @@
     "@vitejs/plugin-react": "4.7.0",
     "tailwindcss": "4.1.12",
     "typescript": "^5.5.0",
-    "vite": "6.3.5"
+    "vite": "6.3.5",
+    "playwright": "1.58.2"
   }
 }

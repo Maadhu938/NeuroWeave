@@ -11,14 +11,16 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
   const [isUploading, setIsUploading] = useState(false);
   const [processingStage, setProcessingStage] = useState('');
   const [extractedConcepts, setExtractedConcepts] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [relationshipsFound, setRelationshipsFound] = useState(0);
   const [showResults, setShowResults] = useState(false);
   const [textInput, setTextInput] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [recentUploads, setRecentUploads] = useState<RecentUpload[]>([]);
 
+  const [recentError, setRecentError] = useState(false);
   const fetchRecentUploads = () => {
-    getRecentUploads().then(setRecentUploads).catch(() => {});
+    getRecentUploads().then(rows => { setRecentUploads(rows); setRecentError(false); }).catch(() => setRecentError(true));
   };
 
   useEffect(() => {
@@ -27,22 +29,27 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
 
   const handleResult = (result: UploadResult) => {
     setExtractedConcepts(result.concepts);
+    setWarnings((result.warnings ?? []).map(note => {
+      if (note.includes('keyword only') || note.includes('BGE')) return 'Some topics are searchable by keyword only.';
+      if (note.includes('60 concepts')) return 'Showing up to 60 concepts from this document.';
+      return 'Some topics were identified using keywords.';
+    }));
     setRelationshipsFound(result.relationshipsFound);
     setIsUploading(false);
     setShowResults(true);
     fetchRecentUploads();
   };
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadFile = async (file?: File) => {
+    if (!file || isUploading) return;
+    setShowResults(false);
     const ext = '.' + file.name.split('.').pop()?.toLowerCase();
-    if (!['.pdf', '.txt', '.md', '.doc', '.docx'].includes(ext)) {
-      setProcessingStage('Unsupported file type. Please upload PDF, DOC, DOCX, TXT, or MD files.');
+    if (!['.pdf', '.txt', '.md', '.docx'].includes(ext)) {
+      setProcessingStage('Error: Unsupported file type. Please upload PDF, DOCX, TXT, or MD files.');
       return;
     }
     if (file.size > 20 * 1024 * 1024) {
-      setProcessingStage('File too large. Maximum size is 20MB.');
+      setProcessingStage('Error: File too large. Maximum size is 20MB.');
       return;
     }
     setIsUploading(true);
@@ -97,26 +104,41 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
               <div className="w-5 h-5">
                 <LottieIcon name="fileText" size={20} />
               </div>
-              Upload PDF Document
+              Upload Document
             </h2>
             
             <motion.div
               whileHover={{ scale: 1.01 }}
-              className="border-2 border-dashed border-primary/25 rounded-xl p-12 text-center cursor-pointer hover:border-primary/50 transition-all bg-primary/5"
+              className="border-2 border-dashed border-primary/25 rounded-xl p-5 sm:p-10 text-center cursor-pointer hover:border-primary/50 transition-all bg-primary/5"
+              role="button" tabIndex={0} aria-disabled={isUploading}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInputRef.current?.click(); }
+              }}
+              onDragOver={e => e.preventDefault()}
+              onDrop={e => {
+                e.preventDefault();
+                if (isUploading) return;
+                if (e.dataTransfer.files.length !== 1) {
+                  setProcessingStage('Error: Drop one file at a time.');
+                  return;
+                }
+                uploadFile(e.dataTransfer.files[0]);
+              }}
               onClick={() => fileInputRef.current?.click()}
             >
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".pdf,.doc,.docx,.txt,.md"
+                accept=".pdf,.docx,.txt,.md"
                 className="hidden"
-                onChange={handleFileSelect}
+                disabled={isUploading}
+                onChange={e => { uploadFile(e.target.files?.[0]); e.target.value = ''; }}
               />
               <div className="w-12 h-12 mx-auto mb-4">
                 <LottieIcon name="upload" size={48} />
               </div>
               <p className="text-foreground mb-2">Click to upload or drag and drop</p>
-              <p className="text-sm text-muted-foreground">PDF, DOC, DOCX, TXT, MD up to 20MB</p>
+              <p className="text-sm text-muted-foreground">PDF, DOCX, TXT, MD up to 20MB. Save older DOC files as DOCX first.</p>
             </motion.div>
           </motion.div>
 
@@ -145,7 +167,7 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               className="mt-4 w-full bg-gradient-to-r from-accent to-primary text-white py-3 rounded-lg flex items-center justify-center gap-2"
-              onClick={handleTextSubmit}
+              disabled={isUploading || !textInput.trim()} onClick={handleTextSubmit}
             >
               <div className="w-5 h-5">
                 <LottieIcon name="brain" size={20} />
@@ -158,7 +180,7 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
         {/* Processing & Results */}
         <div>
           <AnimatePresence mode="wait">
-            {isUploading ? (
+            {isUploading || processingStage.startsWith('Error') ? (
               <motion.div
                 key="uploading"
                 initial={{ opacity: 0, y: 20 }}
@@ -216,16 +238,17 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
                 className="soft-card p-6 space-y-6"
               >
                 <div className="flex items-center gap-3 mb-4">
-                  <div className="p-3 bg-[rgba(0,255,163,0.2)] rounded-lg">
+                  <div className="shrink-0 p-3 bg-primary/10 text-primary rounded-xl">
                     <div className="w-6 h-6">
                       <LottieIcon name="check" size={24} />
                     </div>
                   </div>
                   <div>
-                    <h3 className="text-xl font-semibold text-foreground">Processing Complete</h3>
-                    <p className="text-sm text-muted-foreground">Extracted {extractedConcepts.length} concepts</p>
+                    <h3 className="text-xl font-semibold text-foreground">Upload complete</h3>
+                    <p className="text-sm text-muted-foreground">{extractedConcepts.length} {extractedConcepts.length === 1 ? 'concept' : 'concepts'} extracted</p>
                   </div>
                 </div>
+                {warnings.length > 0 && <p role="status" className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">{[...new Set(warnings)].join(' ')}</p>}
 
                 <div>
                   <h4 className="text-sm font-semibold text-muted-foreground mb-3">Extracted Concepts</h4>
@@ -233,15 +256,15 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
                     {extractedConcepts.map((concept, index) => (
                       <motion.div
                         key={concept}
-                        initial={{ opacity: 0, x: -20 }}
+                        initial={{ opacity: 0 }}
                         animate={{ opacity: 1, x: 0 }}
-                        transition={{ delay: index * 0.05 }}
+                        transition={{ delay: Math.min(index, 6) * 0.035 }}
                         className="flex items-center gap-3 bg-primary/5 border border-border rounded-lg p-3 hover:border-primary/40 transition-all"
                       >
                       <div className="w-4 h-4">
                         <LottieIcon name="brain" size={16} />
                       </div>
-                        <span className="flex-1 text-foreground">{concept}</span>
+                        <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">{concept}</span>
                         <div className="w-4 h-4">
                           <LottieIcon name="check" size={16} />
                         </div>
@@ -258,7 +281,7 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
                     Detected Relationships
                   </h4>
                   <p className="text-sm text-muted-foreground">
-                    Found {relationshipsFound} connections between new and existing concepts
+                    Created {relationshipsFound} new connections
                   </p>
                 </div>
 
@@ -303,7 +326,7 @@ export function UploadKnowledge({ onNavigate }: UploadKnowledgeProps) {
       >
         <h2 className="text-xl font-semibold text-foreground mb-4">Recent Uploads</h2>
         <div className="space-y-3">
-          {recentUploads.length === 0 ? (
+          {recentError ? <button onClick={fetchRecentUploads}>Recent uploads unavailable. Retry</button> : recentUploads.length === 0 ? (
             <p className="text-muted-foreground text-sm">No recent uploads. Upload a document to get started.</p>
           ) : (
             recentUploads.map((upload) => (

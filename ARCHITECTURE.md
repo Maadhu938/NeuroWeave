@@ -465,7 +465,7 @@ pip install -r requirements.txt
 cp .env.example .env
 # Edit .env: set DATABASE_URL and GROQ_API_KEY
 
-uvicorn app.main:app --reload --port 8000   # → http://localhost:8000
+python -m uvicorn app.main:app --port 8000   # → http://localhost:8000
 ```
 
 The frontend dev server automatically points to `localhost:8000` via `.env.development`.

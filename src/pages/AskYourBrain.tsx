@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { memo, useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { LottieIcon } from '@/components/AnimatedIcons';
-import { HelpCircle } from 'lucide-react';
+import { HelpCircle } from '@/components/Symbols';
 import { askBrain, getKnowledgeGraph } from '@/lib/api';
+import remarkGfm from 'remark-gfm';
 import ReactMarkdown from 'react-markdown';
 
 interface Message {
@@ -13,16 +14,26 @@ interface Message {
   knowledgeNodes?: string[];
 }
 
+const Answer = memo(function Answer({ content }: { content: string }) {
+  return (
+    <div className="brain-answer text-sm leading-relaxed prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:text-foreground prose-p:text-foreground prose-li:text-foreground prose-strong:text-foreground prose-code:text-primary prose-code:bg-primary/15 prose-code:px-1 prose-code:py-0.5 prose-code:rounded">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+        table: ({ children }) => <div className="answer-table" tabIndex={0} role="region" aria-label="Answer table"><table>{children}</table></div>,
+      }}>{content}</ReactMarkdown>
+    </div>
+  );
+});
+
 function TypingIndicator() {
   return (
     <motion.div
-      initial={{ opacity: 0, y: 10 }}
+      initial={{ opacity: 0 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.95 }}
-      transition={{ type: 'spring', stiffness: 300, damping: 24 }}
+      transition={{ duration: 0.16 }}
       className="flex justify-start"
     >
-      <div className="max-w-[80%] rounded-xl p-4 bg-primary/10 border border-border">
+      <div className="min-w-0 max-w-full md:max-w-[94%] rounded-xl p-4 [overflow-wrap:anywhere] bg-primary/10 border border-border">
         <div className="flex items-center gap-2 mb-2">
           <div className="w-4 h-4">
             <LottieIcon name="brain" size={16} />
@@ -57,12 +68,12 @@ export function AskYourBrain() {
     {
       id: '1',
       type: 'ai',
-      content: "Hello! I'm your AI knowledge assistant. I have access to all your stored knowledge. Ask me anything about what you've learned!",
+      content: "Ask me a question about the material you uploaded.",
     },
   ]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const chatRef = useRef<HTMLDivElement>(null);
   const [nodeCount, setNodeCount] = useState(0);
   const [connectionCount, setConnectionCount] = useState(0);
   const [avgStrength, setAvgStrength] = useState(0);
@@ -100,31 +111,25 @@ export function AskYourBrain() {
       .catch(() => {});
   }, []);
 
-  // Auto-scroll only when a NEW message is added or loading state changes (not on mount)
-  const messageCount = useRef(messages.length);
-  const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, []);
-
-  useEffect(() => {
-    if (messages.length > messageCount.current || isLoading) {
-      scrollToBottom();
+  // Only move the chat pane for an outgoing question. Keep the start of long replies visible.
+  useLayoutEffect(() => {
+    const pane = chatRef.current;
+    if (pane && messages[messages.length - 1]?.type === 'user') {
+      pane.scrollTo({ top: pane.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     }
-    messageCount.current = messages.length;
-  }, [messages.length, isLoading, scrollToBottom]);
+  }, [messages]);
 
-  const handleSendMessage = async () => {
-    if (!inputValue.trim() || isLoading) return;
+  const handleSendMessage = async (question = inputValue.trim()) => {
+    if (!question || isLoading) return;
 
     const userMessage: Message = {
       id: Date.now().toString(),
       type: 'user',
-      content: inputValue,
+      content: question,
     };
 
     setMessages(prev => [...prev, userMessage]);
-    const question = inputValue;
-    setInputValue('');
+    if (question === inputValue.trim()) setInputValue('');
     setIsLoading(true);
 
     try {
@@ -137,6 +142,7 @@ export function AskYourBrain() {
       };
       setMessages(prev => [...prev, aiMessage]);
     } catch {
+      setInputValue(draft => draft || question);
       const errorMessage: Message = {
         id: (Date.now() + 1).toString(),
         type: 'ai',
@@ -148,13 +154,8 @@ export function AskYourBrain() {
     }
   };
 
-  const handleQuestionClick = async (question: string) => {
-    setInputValue(question);
-    await handleSendMessage();
-  };
-
   return (
-    <div className="flex flex-col h-[calc(100vh-7rem)] md:h-[calc(100vh-6rem)] overflow-hidden">
+    <div className="flex flex-col h-[calc(100dvh-104px)] md:h-[calc(100dvh-116px)] min-h-80 overflow-hidden">
       {/* Header */}
       <div className="flex-shrink-0 mb-4">
         <h1 className="text-2xl md:text-3xl font-bold text-foreground mb-1">Ask Your Brain</h1>
@@ -170,20 +171,26 @@ export function AskYourBrain() {
             transition={{ type: 'spring', stiffness: 260, damping: 20 }}
             className="soft-card overflow-hidden flex flex-col flex-1 min-h-0"
           >
+            <div className="flex gap-2 overflow-x-auto shrink-0 p-2 lg:hidden">
+              {suggestedQuestions.map(question => (
+                <button key={question} disabled={isLoading} onClick={() => handleSendMessage(question)}
+                  className="shrink-0 bg-muted rounded-xl px-3 py-2 text-sm">{question}</button>
+              ))}
+            </div>
             {/* Messages */}
-            <div className="flex-1 overflow-y-auto overscroll-contain p-4 md:p-6 space-y-4 scroll-smooth">
+            <div ref={chatRef} className="flex-1 overflow-y-auto overscroll-contain p-4 md:p-6 space-y-4 [overflow-anchor:none]">
               <AnimatePresence mode="popLayout">
                 {messages.map((message) => (
                   <motion.div
                     key={message.id}
-                    initial={{ opacity: 0, y: 10 }}
+                    initial={{ opacity: 0 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.95 }}
-                    transition={{ type: 'spring', stiffness: 300, damping: 24 }}
+                    transition={{ duration: 0.16 }}
                     className={`flex ${message.type === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[80%] rounded-xl p-4 ${
+                      className={`min-w-0 max-w-full md:max-w-[94%] rounded-xl p-4 [overflow-wrap:anywhere] ${
                         message.type === 'user'
                           ? 'bg-gradient-to-r from-primary to-accent text-white'
                           : 'bg-primary/10 border border-border text-foreground'
@@ -198,19 +205,17 @@ export function AskYourBrain() {
                         </div>
                       )}
                       {message.type === 'ai' ? (
-                        <div className="text-sm leading-relaxed prose prose-sm max-w-none prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:text-foreground prose-p:text-foreground prose-li:text-foreground prose-strong:text-foreground prose-code:text-primary prose-code:bg-primary/15 prose-code:px-1 prose-code:py-0.5 prose-code:rounded">
-                          <ReactMarkdown>{message.content}</ReactMarkdown>
-                        </div>
+                        <Answer content={message.content} />
                       ) : (
                         <p className="text-sm leading-relaxed">{message.content}</p>
                       )}
-                      
+
                       {message.relatedConcepts && message.relatedConcepts.length > 0 && (
                         <div className="mt-3 pt-3 border-t border-border">
                           <p className="text-xs text-muted-foreground mb-2 flex items-center gap-1">
-                            <div className="w-3 h-3">
+                            <span className="w-3 h-3">
                               <LottieIcon name="link" size={12} />
-                            </div>
+                            </span>
                             Related Concepts
                           </p>
                           <div className="flex flex-wrap gap-2">
@@ -232,7 +237,7 @@ export function AskYourBrain() {
                   <TypingIndicator key="typing" />
                 )}
               </AnimatePresence>
-              <div ref={messagesEndRef} />
+
             </div>
 
             {/* Input Area */}
@@ -248,13 +253,13 @@ export function AskYourBrain() {
                     }
                   }}
                   placeholder="Ask about your knowledge..."
-                  className="flex-1 bg-primary/5 border border-border rounded-lg p-3 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-none transition-colors duration-200"
+                  className="min-w-0 flex-1 bg-primary/5 border border-border rounded-lg p-3 text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary resize-none transition-colors duration-200"
                   rows={2}
                 />
                 <motion.button
                   whileHover={{ scale: 1.05 }}
                   whileTap={{ scale: 0.95 }}
-                  onClick={handleSendMessage}
+                  aria-label="Send question" disabled={isLoading || !inputValue.trim()} onClick={() => handleSendMessage()}
                   className="p-3 bg-gradient-to-r from-primary to-accent text-white rounded-lg"
                 >
                   <div className="w-5 h-5">
@@ -288,7 +293,7 @@ export function AskYourBrain() {
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ delay: 0.2 + index * 0.1 }}
                   whileHover={{ scale: 1.02, x: 4 }}
-                  onClick={() => handleQuestionClick(question)}
+                  disabled={isLoading} onClick={() => handleSendMessage(question)}
                   className="w-full text-left bg-primary/5 border border-border rounded-lg p-3 text-sm text-foreground hover:border-primary/40 transition-all"
                 >
                   {question}
@@ -314,15 +319,15 @@ export function AskYourBrain() {
                 <ul className="space-y-2 text-sm text-muted-foreground">
                   <li className="flex items-start gap-2">
                     <span className="text-primary mt-0.5">•</span>
-                    <span>I search through your entire knowledge graph</span>
+                    <span>I look for matching concepts and keywords</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-primary mt-0.5">•</span>
-                    <span>I consider concept connections and relationships</span>
+                    <span>I use relevant excerpts from your uploads</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-primary mt-0.5">•</span>
-                    <span>I factor in your retention strength for each topic</span>
+                    <span>I show related concepts alongside the answer</span>
                   </li>
                   <li className="flex items-start gap-2">
                     <span className="text-primary mt-0.5">•</span>

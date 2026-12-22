@@ -44,7 +44,7 @@ cp .env.example .env
 # Edit .env with your Supabase DATABASE_URL and GROQ_API_KEY
 
 # 4. Run development server
-uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --port 8000
 ```
 
 ## NAMA Algorithm

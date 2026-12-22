@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import get_db
 from app.auth import get_current_user
+from app.services.preferences import preferences_for
 from app.models.models import KnowledgeNode, ReviewLog, UploadRecord
 
 router = APIRouter()
@@ -23,6 +24,7 @@ def _i(value: Any) -> int:
 async def get_notifications(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     """Return real notifications derived from the user's actual knowledge graph and review activity."""
     uid = user["uid"]
+    prefs = await preferences_for(db, uid)
     now = datetime.utcnow()
 
     nodes = (await db.execute(select(KnowledgeNode).where(KnowledgeNode.user_id == uid))).scalars().all()
@@ -39,7 +41,7 @@ async def get_notifications(user: dict = Depends(get_current_user), db: AsyncSes
         return {"notifications": notifications}
 
     weak_critical = [n for n in nodes if _s(n.strength) < 0.3]
-    if weak_critical:
+    if prefs.decayAlerts and weak_critical:
         labels = ", ".join(str(n.label) for n in weak_critical[:3])
         notifications.append({
             "id": "weak-concepts",
@@ -50,17 +52,17 @@ async def get_notifications(user: dict = Depends(get_current_user), db: AsyncSes
         })
 
     overdue = [n for n in nodes if n.last_reviewed is None or (now - n.last_reviewed).total_seconds() > 7 * 86400]
-    if overdue:
+    if prefs.dailyReminders and overdue:
         notifications.append({
             "id": "overdue",
             "title": "Overdue reviews",
-            "description": f"{len(overdue)} concept(s) haven't been reviewed in over 7 days.",
+            "description": f"{len(overdue)} concept(s) are new or have gone over 7 days without review.",
             "time": "today",
             "priority": "high",
         })
 
     strong_nodes = [n for n in nodes if _s(n.strength) >= 0.8 and _i(n.review_count) > 0]
-    if strong_nodes:
+    if prefs.aiInsights and strong_nodes:
         notifications.append({
             "id": "strengths",
             "title": "Concepts mastered",
@@ -85,7 +87,17 @@ async def get_notifications(user: dict = Depends(get_current_user), db: AsyncSes
             "priority": "info",
         })
 
-    streak = await _compute_streak(db, uid)
+    if prefs.weeklyReport:
+        count = (await db.execute(select(func.count()).select_from(ReviewLog).where(
+            ReviewLog.user_id == uid, ReviewLog.reviewed_at >= now - timedelta(days=7)
+        ))).scalar_one()
+        notifications.append({
+            "id": "weekly", "title": "Weekly progress",
+            "description": f"{count} reviews completed in the last 7 days.",
+            "time": "past week", "priority": "info",
+        })
+
+    streak = await _compute_streak(db, uid) if prefs.aiInsights else 0
     if streak >= 3:
         notifications.append({
             "id": "streak",
@@ -121,7 +133,7 @@ async def _compute_streak(db: AsyncSession, user_id: str) -> int:
         if review_day == expected:
             streak += 1
             expected -= timedelta(days=1)
-        elif review_day == expected - timedelta(days=1):
+        elif streak == 0 and review_day == expected - timedelta(days=1):
             expected = review_day
             streak += 1
             expected -= timedelta(days=1)

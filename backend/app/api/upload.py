@@ -10,7 +10,7 @@ from app.services.ingestion import ingest_text, extract_text_from_pdf, extract_t
 
 router = APIRouter()
 
-ALLOWED_EXTENSIONS = {".pdf", ".txt", ".md", ".doc", ".docx"}
+ALLOWED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
 MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB
 MAX_TEXT_LENGTH = 500_000  # 500K chars
 
@@ -37,7 +37,7 @@ async def upload_file(file: UploadFile = File(...), user: dict = Depends(get_cur
         # Extract text
         if ext == ".pdf":
             text = extract_text_from_pdf(content)
-        elif ext in (".doc", ".docx"):
+        elif ext == ".docx":
             text = extract_text_from_docx(content)
         else:
             text = content.decode("utf-8", errors="replace")
@@ -50,13 +50,14 @@ async def upload_file(file: UploadFile = File(...), user: dict = Depends(get_cur
         if not text.strip():
             raise HTTPException(400, "Could not extract text from file.")
 
-        concepts, relationships = await ingest_text(db, text, filename=filename, user_id=user["uid"])
+        warnings = set()
+        concepts, relationships = await ingest_text(db, text, filename=filename, user_id=user["uid"], warnings=warnings)
         
         # Explicitly free text content
         del text
         gc.collect()
         
-        return {"concepts": concepts, "relationshipsFound": relationships}
+        return {"concepts": concepts, "relationshipsFound": relationships, "warnings": sorted(warnings)}
     finally:
         await file.close()
 
@@ -70,8 +71,9 @@ async def upload_text(body: TextUploadRequest, user: dict = Depends(get_current_
     if len(body.text) > MAX_TEXT_LENGTH:
         raise HTTPException(400, f"Text too long. Maximum {MAX_TEXT_LENGTH:,} characters.")
 
-    concepts, relationships = await ingest_text(db, body.text, user_id=user["uid"])
-    return {"concepts": concepts, "relationshipsFound": relationships}
+    warnings = set()
+    concepts, relationships = await ingest_text(db, body.text, user_id=user["uid"], warnings=warnings)
+    return {"concepts": concepts, "relationshipsFound": relationships, "warnings": sorted(warnings)}
 
 
 @router.get("/api/uploads/recent")

@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+from app.services.preferences import PreferencesPayload, preferences_for
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,23 +9,10 @@ from app.models.models import KnowledgeNode, KnowledgeEdge, ReviewLog, UploadRec
 
 router = APIRouter()
 
-class PreferencesPayload(BaseModel):
-    dailyReminders: bool = True
-    autoStudyPlans: bool = True
-    smartConnections: bool = True
-    studyDuration: str = "30 minutes"
-    decayAlerts: bool = True
-    aiInsights: bool = True
-    weeklyReport: bool = False
-
-
 @router.get("/api/user/settings")
 async def get_user_settings(user: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     uid = user["uid"]
-    row = (
-        await db.execute(select(UserSettings).where(UserSettings.user_id == uid))
-    ).scalar_one_or_none()
-    return row.preferences if row else {}
+    return await preferences_for(db, uid)
 
 
 @router.put("/api/user/settings")

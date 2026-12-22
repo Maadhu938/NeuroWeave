@@ -1,5 +1,5 @@
 import { motion } from 'motion/react';
-import { Home, ArrowLeft, Search, Compass } from 'lucide-react';
+import { Home, ArrowLeft, Search, Compass } from '@/components/Symbols';
 import { DotLottieReact } from '@lottiefiles/dotlottie-react';
 
 interface NotFoundProps {

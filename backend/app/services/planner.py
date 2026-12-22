@@ -6,11 +6,12 @@ from typing import Dict, List
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.preferences import preferences_for
 from app.models.models import KnowledgeNode, ReviewLog
 from app.services.nama import refresh_all_strengths
 
 
-async def get_study_plan_data(db: AsyncSession, user_id: str) -> Dict:
+async def get_study_plan_data(db: AsyncSession, user_id: str, manual: bool = False, offset: int = 0) -> Dict:
     """Build StudyPlanData matching the frontend contract."""
     # Refresh NAMA strengths so the plan uses up-to-date scores
     await refresh_all_strengths(db, user_id)
@@ -21,7 +22,11 @@ async def get_study_plan_data(db: AsyncSession, user_id: str) -> Dict:
         return _empty_plan()
 
     # ── Real review data ────────────────────────────────────
-    now = datetime.utcnow()
+    prefs = await preferences_for(db, user_id)
+    enabled = prefs.autoStudyPlans or manual
+    budget = int(prefs.studyDuration.split()[0])
+    shift = timedelta(minutes=offset)
+    now = datetime.utcnow() + shift
     week_start = now - timedelta(days=now.weekday())  # Monday 00:00
     week_start = week_start.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
 
@@ -29,74 +34,55 @@ async def get_study_plan_data(db: AsyncSession, user_id: str) -> Dict:
     week_logs = (await db.execute(
         select(ReviewLog).where(
             ReviewLog.user_id == user_id,
-            ReviewLog.reviewed_at >= week_start,
-        )
+            ReviewLog.reviewed_at >= week_start - shift,
+            ReviewLog.reviewed_at <= now - shift,
+        ).order_by(ReviewLog.reviewed_at.desc())
     )).scalars().all()
 
-    reviews_by_day: Dict[int, int] = {}
+    labels = {node.id: node.label for node in nodes}
+    reviews_by_day = [[] for _ in range(7)]
     for log in week_logs:
-        ts = log.reviewed_at
-        day_idx = ts.weekday()  # 0=Mon
-        reviews_by_day[day_idx] = reviews_by_day.get(day_idx, 0) + 1
+        day = (log.reviewed_at + shift).weekday()
+        reviews_by_day[day].append({
+            "concept": labels.get(log.node_id, "Reviewed concept"),
+            "score": round(log.score * 100) if log.score is not None else None,
+        })
 
     # Reviews done today
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    today_logs = [l for l in week_logs if l.reviewed_at >= today_start]
+    today_logs = [l for l in week_logs if l.reviewed_at >= today_start - shift]
 
-    # All-time review stats
-    total_reviews_all = sum(n.review_count for n in nodes)
     reviewed_nodes = [n for n in nodes if n.review_count > 0]
-    reviewed_concepts = set(n.label for n in reviewed_nodes)
 
     # Nodes that are genuinely mastered: reviewed at least once AND strength >= 0.8
     mastered = sum(1 for n in nodes if n.review_count > 0 and (n.strength or 0) >= 0.8)
 
     # ── Sort by strength ascending → weakest first ──────────
     sorted_nodes = sorted(nodes, key=lambda n: n.strength or 0.0)
-    # Only consider genuinely weak concepts (below retention threshold)
-    WEAK_THRESHOLD = 0.7
-    weak_nodes = [n for n in sorted_nodes if (n.strength or 0.0) < WEAK_THRESHOLD]
-
-    # Recommendations — only concepts not yet reviewed today
-    today_reviewed_ids = set()
-    for log in today_logs:
-        today_reviewed_ids.add(log.node_id)
-
+    reviewed_today = {log.node_id for log in today_logs}
+    pending = [node for node in sorted_nodes if node.id not in reviewed_today] if enabled else []
     recommendations = []
-    for n in weak_nodes[:8] or sorted_nodes[:4]:
-        s = n.strength or 0.0
-        priority = "critical" if s < 0.25 else "high" if s < 0.45 else "medium" if s < 0.65 else "low"
-        time = "15 min" if s < 0.3 else "10 min" if s < 0.6 else "5 min"
+    minutes = 0
+    for node in pending:
+        strength = node.strength or 0.0
+        duration = 15 if strength < 0.3 else 10 if strength < 0.6 else 5
+        if minutes + duration > budget:
+            break
+        minutes += duration
         recommendations.append({
-            "concept": n.label,
-            "time": time,
-            "priority": priority,
-            "strength": round(s * 100),
+            "concept": node.label,
+            "time": f"{duration} min",
+            "priority": "critical" if strength < 0.25 else "high" if strength < 0.45 else "medium" if strength < 0.65 else "low",
+            "strength": round(strength * 100),
         })
 
-    # ── Week schedule ───────────────────────────────────────
-    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
-    week_schedule = []
-    if not week_logs:
-        week_schedule = [
-            {"day": d, "sessions": 0, "completed": 0, "total": 0}
-            for d in days
-        ]
-    else:
-        total_recs = len(recommendations)
-        for i, day in enumerate(days):
-            planned = max(1, total_recs // 7 + (1 if i < total_recs % 7 else 0))
-            done = reviews_by_day.get(i, 0)
-            avg_strength = sum(n.strength or 0 for n in sorted_nodes[:planned]) / max(planned, 1)
-            est_minutes = planned * (15 if avg_strength < 0.3 else 10 if avg_strength < 0.6 else 5)
-            week_schedule.append({
-                "day": day,
-                "sessions": planned,
-                "completed": min(done, planned),
-                "total": est_minutes,
-            })
+    # Actual activity only. The daily budget is an estimate for today's plan.
+    week_schedule = [
+        {"day": day, "completed": len(reviews_by_day[i]), "reviews": reviews_by_day[i],
+         "sessions": len(reviews_by_day[i]), "total": minutes if i == now.weekday() else 0}
+        for i, day in enumerate(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+    ]
 
-    # ── Milestones (based on real review activity) ──────────
     milestones = []
 
     # 1. Master 10 concepts — must be reviewed + high strength
@@ -107,13 +93,14 @@ async def get_study_plan_data(db: AsyncSession, user_id: str) -> Dict:
     })
 
     # 2. Complete today's reviews
-    today_target = max(1, len(recommendations))
     today_done = len(today_logs)
-    milestones.append({
-        "title": f"Complete today's reviews ({today_done}/{today_target})",
-        "progress": min(100, round(today_done / today_target * 100)),
-        "dueDate": "Today",
-    })
+    today_target = today_done + len(recommendations)
+    if enabled and today_target:
+        milestones.append({
+            "title": f"Complete today's reviews ({today_done}/{today_target})",
+            "progress": round(today_done / today_target * 100),
+            "dueDate": "Today",
+        })
 
     # 3. Review all topics at least once
     total_topics = len(nodes)
@@ -125,19 +112,19 @@ async def get_study_plan_data(db: AsyncSession, user_id: str) -> Dict:
     })
 
     # ── Stats ───────────────────────────────────────────────
-    avg_quiz = 0
-    if reviewed_nodes:
-        avg_quiz = round(sum(n.quiz_score or 0 for n in reviewed_nodes) / len(reviewed_nodes) * 100)
+    scores = [log.score for log in week_logs if log.score is not None]
+    avg_quiz = round(sum(scores) / len(scores) * 100) if scores else 0
 
-    weekly_reviews = sum(reviews_by_day.values())
+    weekly_reviews = len(week_logs)
     stats = {
         "totalReviews": weekly_reviews,
         "completed": len(today_logs),
-        "timeSpent": f"{weekly_reviews * 5} min",
+        "remainingMinutes": minutes,
         "avgScore": avg_quiz,
     }
 
     return {
+        "manualRequired": not enabled,
         "recommendations": recommendations,
         "weekSchedule": week_schedule,
         "milestones": milestones,
@@ -149,11 +136,11 @@ def _empty_plan() -> Dict:
     return {
         "recommendations": [],
         "weekSchedule": [
-            {"day": d, "sessions": 0, "completed": 0, "total": 0}
+            {"day": d, "sessions": 0, "completed": 0, "reviews": [], "total": 0}
             for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
         ],
         "milestones": [
             {"title": "Upload your first document", "progress": 0, "dueDate": "Today"}
         ],
-        "stats": {"totalReviews": 0, "completed": 0, "timeSpent": "0 min", "avgScore": 0},
+        "stats": {"totalReviews": 0, "completed": 0, "remainingMinutes": 0, "avgScore": 0},
     }

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { updateProfile } from 'firebase/auth';
 import { useAuth } from '@/hooks/useAuth';
@@ -12,9 +12,7 @@ import {
 } from '@/hooks/useCookieConsent';
 
 const PREFS_KEY = 'neuroweave_settings';
-const THEME_KEY = 'neuroweave_theme';
-
-type Theme = 'light' | 'dark' | 'system';
+import { chooseTheme, useTheme } from '@/lib/theme';
 
 const defaultPrefs: UserPreferences = {
   dailyReminders: true,
@@ -26,86 +24,44 @@ const defaultPrefs: UserPreferences = {
   weeklyReport: false,
 };
 
-function loadPrefs(): UserPreferences {
-  try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    return raw ? { ...defaultPrefs, ...JSON.parse(raw) } : defaultPrefs;
-  } catch {
-    return defaultPrefs;
-  }
-}
-
-function getInitialTheme(): Theme {
-  if (typeof window === 'undefined') return 'system';
-  return (localStorage.getItem(THEME_KEY) as Theme) || 'system';
-}
-
-function applyTheme(theme: Theme) {
-  const root = document.documentElement;
-  root.classList.remove('light', 'dark');
-  
-  if (theme === 'system') {
-    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    root.classList.add(systemTheme);
-  } else {
-    root.classList.add(theme);
-  }
-}
-
 export function Settings({ onNavigate }: { onNavigate?: (page: string) => void } = {}) {
   const { user } = useAuth();
   const [displayName, setDisplayName] = useState(user?.displayName || '');
-  const [prefs, setPrefs] = useState<UserPreferences>(loadPrefs);
-  const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [prefs, setPrefs] = useState<UserPreferences>(defaultPrefs);
+  const { theme } = useTheme();
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const hydratedFromServerRef = useRef(false);
-  const saveTimerRef = useRef<number | null>(null);
+  const [sync, setSync] = useState<'loading' | 'ready' | 'saving' | 'failed' | 'unsaved'>('loading');
 
   useEffect(() => {
-    applyTheme(theme);
+    let active = true;
+    getUserSettings().then(data => {
+      if (active) {
+        setPrefs({ ...defaultPrefs, ...data });
+        setSync('ready');
+      }
+    }).catch(() => { if (active) setSync('failed'); });
+    return () => { active = false; };
   }, []);
 
-  useEffect(() => {
-    getUserSettings()
-      .then((serverPrefs) => {
-        const merged = { ...defaultPrefs, ...serverPrefs };
-        setPrefs(merged);
-        localStorage.setItem(PREFS_KEY, JSON.stringify(merged));
-        hydratedFromServerRef.current = true;
-      })
-      .catch(() => {});
-  }, []);
+  const busy = clearing || sync === 'loading' || sync === 'failed' || sync === 'saving';
+  const savePrefs = async (next: UserPreferences) => {
+    if (busy) return;
+    setSync('saving');
+    setPrefs(next);
+    try {
+      await updateUserSettings(next);
+      setSync('ready');
+    } catch {
+      setPrefs(prefs);
+      setSync('unsaved');
+    }
+  };
 
-  useEffect(() => {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  }, [prefs]);
-
-  useEffect(() => {
-    localStorage.setItem(THEME_KEY, theme);
-    applyTheme(theme);
-    window.dispatchEvent(new Event('neuroweave:themeChanged'));
-  }, [theme]);
-
-  useEffect(() => {
-    if (!hydratedFromServerRef.current) return;
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-
-    saveTimerRef.current = window.setTimeout(() => {
-      updateUserSettings(prefs).catch(() => {});
-    }, 600);
-
-    return () => {
-      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    };
-  }, [prefs]);
-
-  const togglePref = useCallback((key: keyof UserPreferences) => {
-    setPrefs(prev => ({ ...prev, [key]: !prev[key] }));
-  }, []);
+  const togglePref = (key: keyof UserPreferences) => savePrefs({ ...prefs, [key]: !prefs[key] });
 
   const handleSaveProfile = async () => {
     if (!user) return;
@@ -117,7 +73,7 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (err) {
-      console.error('Failed to update profile:', err);
+      alert('Could not update your profile. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -134,7 +90,7 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
       a.download = `neuroweave-export-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-    } catch { /* ignore */ }
+    } catch { alert('Could not export your knowledge graph. Please try again.'); }
     setExporting(false);
   };
 
@@ -144,9 +100,10 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
       await clearUserData();
       localStorage.removeItem(PREFS_KEY);
       setPrefs(defaultPrefs);
+      setSync('ready');
       setShowClearConfirm(false);
       window.dispatchEvent(new Event('neuroweave:dataCleared'));
-    } catch { /* ignore */ }
+    } catch { alert('Could not confirm data removal. Refresh and check your account.'); }
     setClearing(false);
   };
 
@@ -162,7 +119,7 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
         <p className="text-sm text-muted-foreground">Configure your Neuroweave experience</p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className="settings-flow space-y-6">
         {/* Settings Sections */}
         <div className="lg:col-span-2 space-y-6">
           {/* Appearance */}
@@ -178,22 +135,22 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
               </div>
               Appearance
             </h2>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="flex gap-3 [&>*]:flex-1">
               <ThemeButton
                 active={theme === 'light'}
-                onClick={() => setTheme('light')}
+                onClick={() => chooseTheme('light')}
                 icon="sun"
                 label="Light"
               />
               <ThemeButton
                 active={theme === 'dark'}
-                onClick={() => setTheme('dark')}
+                onClick={() => chooseTheme('dark')}
                 icon="moon"
                 label="Dark"
               />
               <ThemeButton
                 active={theme === 'system'}
-                onClick={() => setTheme('system')}
+                onClick={() => chooseTheme('system')}
                 icon="monitor"
                 label="System"
               />
@@ -277,16 +234,21 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
               </div>
               Learning Preferences
             </h2>
-            <div className="space-y-4">
+            <p role="status" className="mb-2 text-sm">
+              {sync === 'failed' ? <button onClick={() => location.reload()}>Settings unavailable. Retry</button> :
+                sync === 'unsaved' ? 'Could not save. Change reverted. Try again.' :
+                sync === 'saving' ? 'Saving...' : sync === 'loading' ? 'Loading...' : ''}
+            </p>
+            <fieldset disabled={busy} className="space-y-4">
               <ToggleRow label="Daily Review Reminders" description="Get notified about pending reviews" checked={prefs.dailyReminders} onChange={() => togglePref('dailyReminders')} />
-              <ToggleRow label="Auto-generate Study Plans" description="AI creates weekly schedules automatically" checked={prefs.autoStudyPlans} onChange={() => togglePref('autoStudyPlans')} />
+              <ToggleRow label="Auto-generate Study Plans" description="Build a schedule when you open the planner" checked={prefs.autoStudyPlans} onChange={() => togglePref('autoStudyPlans')} />
               <ToggleRow label="Smart Concept Connections" description="Automatically link related concepts" checked={prefs.smartConnections} onChange={() => togglePref('smartConnections')} />
 
               <div>
                 <label className="block text-sm font-medium text-foreground mb-2">Preferred Study Duration</label>
                 <select
                   value={prefs.studyDuration}
-                  onChange={e => setPrefs(prev => ({ ...prev, studyDuration: e.target.value }))}
+                  onChange={e => savePrefs({ ...prefs, studyDuration: e.target.value })}
                   className="w-full bg-muted border border-border rounded-lg p-3 text-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 transition-all appearance-none"
                 >
                   <option>15 minutes</option>
@@ -295,7 +257,7 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
                   <option>60 minutes</option>
                 </select>
               </div>
-            </div>
+            </fieldset>
           </motion.div>
 
           {/* Notifications */}
@@ -311,11 +273,16 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
               </div>
               Notifications
             </h2>
-            <div className="space-y-4">
+            <p role="status" className="mb-2 text-sm">
+              {sync === 'failed' ? <button onClick={() => location.reload()}>Settings unavailable. Retry</button> :
+                sync === 'unsaved' ? 'Could not save. Change reverted. Try again.' :
+                sync === 'saving' ? 'Saving...' : sync === 'loading' ? 'Loading...' : ''}
+            </p>
+            <fieldset disabled={busy} className="space-y-4">
               <ToggleRow label="Knowledge Decay Alerts" description="Notify when concepts need review" checked={prefs.decayAlerts} onChange={() => togglePref('decayAlerts')} />
-              <ToggleRow label="AI Insights" description="Receive personalized learning insights" checked={prefs.aiInsights} onChange={() => togglePref('aiInsights')} />
-              <ToggleRow label="Weekly Progress Report" description="Summary of your learning activity" checked={prefs.weeklyReport} onChange={() => togglePref('weeklyReport')} />
-            </div>
+              <ToggleRow label="Learning Insights" description="Show mastery and study streak notifications" checked={prefs.aiInsights} onChange={() => togglePref('aiInsights')} />
+              <ToggleRow label="Weekly Progress Report" description="Show the last seven days in notifications" checked={prefs.weeklyReport} onChange={() => togglePref('weeklyReport')} />
+            </fieldset>
           </motion.div>
 
           {/* Data & Privacy */}
@@ -342,7 +309,7 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
                 <div className="flex items-center justify-between">
                   <div>
                     <p className="text-foreground font-medium">Export Knowledge Graph</p>
-                    <p className="text-sm text-muted-foreground">{exporting ? 'Downloading...' : 'Download all your data as JSON'}</p>
+                    <p className="text-sm text-muted-foreground">{exporting ? 'Downloading...' : 'Download graph nodes and connections as JSON'}</p>
                   </div>
                   {exporting ? (
                     <div className="w-5 h-5">
@@ -364,7 +331,7 @@ export function Settings({ onNavigate }: { onNavigate?: (page: string) => void }
                     <motion.button
                       whileTap={{ scale: 0.95 }}
                       onClick={handleClearData}
-                      disabled={clearing}
+                      disabled={clearing || sync === 'saving' || sync === 'loading'}
                       className="px-4 py-2 bg-destructive text-destructive-foreground rounded-lg text-sm font-medium hover:bg-destructive/90 transition-colors disabled:opacity-50"
                     >
                       {clearing ? 'Clearing...' : 'Yes, Clear'}
@@ -556,7 +523,7 @@ function ThemeButton({ active, onClick, icon, label }: { active: boolean; onClic
       whileHover={{ scale: 1.02 }}
       whileTap={{ scale: 0.98 }}
       onClick={onClick}
-      className={`flex flex-col items-center gap-2 p-4 rounded-xl border transition-all ${
+      aria-pressed={active} className={`flex flex-col items-center gap-2 px-1 py-4 rounded-xl border transition-all ${
         active 
           ? 'bg-primary/10 border-primary text-primary' 
           : 'bg-muted border-border text-muted-foreground hover:text-foreground hover:border-primary/30'
@@ -578,7 +545,7 @@ function ToggleRow({ label, description, checked, onChange, disabled }: { label:
         <p className="text-sm text-muted-foreground">{description}</p>
       </div>
       <label className="relative inline-flex items-center cursor-pointer">
-        <input type="checkbox" className="sr-only peer" checked={checked} onChange={() => onChange(!checked)} disabled={disabled} />
+        <input aria-label={label} type="checkbox" className="sr-only peer" checked={checked} onChange={() => onChange(!checked)} disabled={disabled} />
         <div className={`w-11 h-6 ${disabled ? 'bg-muted' : 'peer-focus:outline-none'} rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary border border-border`}></div>
       </label>
     </div>

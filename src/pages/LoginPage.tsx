@@ -3,13 +3,19 @@ import { motion } from 'motion/react';
 import { useAuth } from '@/hooks/useAuth';
 import { LottieIcon } from '@/components/AnimatedIcons';
 
+import { ArrowLeft, Moon, Sun } from '@/components/Symbols';
+import { useTheme } from '@/lib/theme';
+
 interface LoginPageProps {
+  initialSignUp: boolean;
+  onBack: () => void;
   onSuccess: () => void;
 }
 
-export function LoginPage({ onSuccess }: LoginPageProps) {
+export function LoginPage({ onSuccess, initialSignUp, onBack }: LoginPageProps) {
   const { signIn, signUp, signInWithGoogle } = useAuth();
-  const [isSignUp, setIsSignUp] = useState(true);
+  const [isSignUp, setIsSignUp] = useState(initialSignUp);
+  const { dark, toggle } = useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -60,13 +66,11 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
   };
 
   return (
-    <div className="min-h-screen bg-background flex items-center justify-center relative overflow-hidden p-4">
-      {/* Subtle Background */}
-      <div className="absolute inset-0 overflow-hidden">
-        <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-primary/5 rounded-full blur-3xl" />
-        <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-accent/5 rounded-full blur-3xl" />
+    <div className="min-h-screen bg-background flex items-center justify-center relative px-4 py-16">
+      <div className="absolute top-4 inset-x-5 flex justify-between">
+        <button className="flex items-center gap-2 font-medium" onClick={onBack}><ArrowLeft /> Back</button>
+        <button className="p-2" aria-label="Toggle theme" onClick={toggle}>{dark ? <Sun /> : <Moon />}</button>
       </div>
-
       <motion.div
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
@@ -83,7 +87,7 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
           >
             <LottieIcon name="neuroweave" size={64} />
           </motion.div>
-          <h1 className="text-2xl font-bold text-foreground mb-2">{isSignUp ? 'Create Account' : 'Welcome Back'}</h1>
+          <h1 className="auth-title text-foreground mb-2">{isSignUp ? 'Create Account' : 'Welcome Back'}</h1>
           <p className="text-muted-foreground">
             {isSignUp ? 'Start your learning journey today' : 'Sign in to continue learning'}
           </p>
@@ -172,7 +176,7 @@ export function LoginPage({ onSuccess }: LoginPageProps) {
                 />
                 <button
                   type="button"
-                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
                 >
                   <div className="w-4 h-4">

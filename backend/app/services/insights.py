@@ -11,6 +11,12 @@ from app.services.llm import generate_insights_llm
 from app.services.nama import refresh_all_strengths
 
 
+def _retention_rate(nodes) -> int:
+    """Average quiz performance across reviewed concepts."""
+    scores = [node.quiz_score or 0.0 for node in nodes if node.review_count]
+    return round(100 * sum(scores) / len(scores)) if scores else 0
+
+
 async def get_dashboard_data(db: AsyncSession, user_id: str) -> Dict:
     """Build full DashboardData object matching the frontend contract."""
     await refresh_all_strengths(db, user_id)
@@ -49,8 +55,6 @@ async def get_dashboard_data(db: AsyncSession, user_id: str) -> Dict:
     # Weak areas — only nodes below 70% strength
     sorted_nodes = sorted(nodes, key=lambda n: n.strength or 0.0)
     weak_nodes = [n for n in sorted_nodes if (n.strength or 0) < 0.7][:10]
-    if not weak_nodes:
-        weak_nodes = sorted_nodes[:3]  # always show at least a few
     weak_areas = []
     for n in weak_nodes:
         s = round((n.strength or 0.0) * 100)
@@ -74,7 +78,7 @@ async def get_dashboard_data(db: AsyncSession, user_id: str) -> Dict:
     return {
         "metrics": {
             "knowledgeScore": round(avg_strength * 100),
-            "retentionRate": round(avg_strength * 100),
+            "retentionRate": _retention_rate(nodes),
             "conceptsMastered": mastered,
             "studyStreakDays": streak,
         },
@@ -176,8 +180,8 @@ async def get_topbar_metrics(db: AsyncSession, user_id: str) -> Dict:
     streak = await _compute_streak(db, user_id)
     return {
         "knowledgeScore": f"{round(avg * 100)}%",
-        "retentionRate": f"{round(avg * 100)}%",
-        "studyStreak": f"{streak} days",
+        "retentionRate": f"{_retention_rate(nodes)}%",
+        "studyStreak": f"{streak} day" if streak == 1 else f"{streak} days",
     }
 
 
@@ -206,7 +210,7 @@ def _review_timing(last_reviewed: datetime | None) -> str:
     """Human-readable time until next review based on spaced repetition."""
     if last_reviewed is None:
         return "Now"
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     if last_reviewed.tzinfo is None:
         last_reviewed = last_reviewed.replace(tzinfo=timezone.utc)
     days_since = (now - last_reviewed).total_seconds() / 86400
@@ -237,24 +241,11 @@ async def _learning_patterns_from_logs(db: AsyncSession, user_id: str) -> list:
     if not rows:
         return []
 
-    # Build hour → effectiveness map
-    hour_map = {}
-    for row in rows:
-        hr = int(row[0]) if row[0] is not None else 12
-        avg_score = float(row[1]) if row[1] is not None else 0.5
-        hour_map[hr] = round(avg_score * 100)
-
-    time_slots = [
-        ("8 AM", 8), ("10 AM", 10), ("12 PM", 12),
-        ("2 PM", 14), ("4 PM", 16), ("6 PM", 18), ("8 PM", 20),
+    return [
+        {"time": f"{int(hour):02d}:00 UTC", "effectiveness": round(float(score) * 100)}
+        for hour, score, _ in sorted(rows, key=lambda row: row[0])
+        if score is not None
     ]
-    patterns = []
-    for label, hr in time_slots:
-        scores = [hour_map[h] for h in (hr - 1, hr, hr + 1) if h in hour_map]
-        eff = round(sum(scores) / len(scores)) if scores else None
-        if eff is not None:
-            patterns.append({"time": label, "effectiveness": eff})
-    return patterns
 
 
 async def _compute_streak(db: AsyncSession, user_id: str) -> int:
@@ -280,7 +271,7 @@ async def _compute_streak(db: AsyncSession, user_id: str) -> int:
         if review_day == expected:
             streak += 1
             expected -= timedelta(days=1)
-        elif review_day == expected - timedelta(days=1):
+        elif streak == 0 and review_day == expected - timedelta(days=1):
             # Skipped today but reviewed yesterday — still valid streak start
             expected = review_day
             streak += 1
@@ -295,7 +286,7 @@ async def _retention_from_logs(db: AsyncSession, user_id: str) -> List[Dict]:
     result = await db.execute(
         select(
             func.date(ReviewLog.reviewed_at).label("d"),
-            func.avg(KnowledgeNode.strength).label("avg_strength"),
+            func.avg(ReviewLog.score).label("avg_score"),
         )
         .join(KnowledgeNode, ReviewLog.node_id == KnowledgeNode.id)
         .where(ReviewLog.user_id == user_id)
@@ -312,7 +303,7 @@ async def _retention_from_logs(db: AsyncSession, user_id: str) -> List[Dict]:
         review_date = row[0]
         avg_strength = float(row[1] or 0.0)
         data.append({
-            "date": review_date.strftime("%a") if hasattr(review_date, "strftime") else str(review_date),
+            "date": review_date.strftime("%d %b") if hasattr(review_date, "strftime") else str(review_date),
             "retention": round(avg_strength * 100),
         })
     return data[::-1]

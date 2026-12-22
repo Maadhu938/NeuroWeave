@@ -40,7 +40,7 @@ python -m venv venv
 # Windows: venv\Scripts\activate | macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env # Add your DATABASE_URL and GROQ_API_KEY
-uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --port 8000
 ```
 
 ### 3. Frontend Setup

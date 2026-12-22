@@ -48,11 +48,11 @@ import {
   Send,
   TrendingUp,
   CheckCircle,
-  type LucideIcon,
-} from 'lucide-react';
+  type SymbolIcon,
+} from '@/components/Symbols';
 
-// Icon mapping to Lucide components
-const ICONS: Record<string, LucideIcon> = {
+// Shared names for the app icons
+const ICONS: Record<string, SymbolIcon> = {
   brain: Brain,
   dashboard: LayoutDashboard,
   network: Network,
