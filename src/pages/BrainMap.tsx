@@ -18,7 +18,7 @@ interface BrainMapProps {
 
 export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
   const [selectedId, setSelectedId] = useState('');
-  const [shared, setShared] = useState(false);
+  const [shared, setShared] = useState(true);
   const [pinned, setPinned] = useState('');
   const [preview, setPreview] = useState('');
   const [page, setPage] = useState(0);
@@ -26,6 +26,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const drag = useRef<{ x: number; y: number } | null>(null);
   const [width, setWidth] = useState(720);
+  const [height, setHeight] = useState(520);
   const viewport = useRef<HTMLDivElement>(null);
   const { cachedOnMount, data, loading, failed: loadError, refresh } = usePageData('map', getKnowledgeGraph);
   const nodes = data?.nodes ?? [];
@@ -43,9 +44,9 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
     nodes.reduce<GraphNode | undefined>((best, n) =>
       !best || n.connections.length > best.connections.length ? n : best, undefined);
   const byId = new Map(nodes.map(n => [n.id, n]));
-  const related = (selectedNode?.connections ?? []).map(id => byId.get(id))
-    .filter((node): node is GraphNode => !!node && node.id !== selectedNode?.id);
-  const compact = width < 560;
+  const related = nodes.filter(n => n.id !== selectedNode?.id &&
+    (selectedNode?.connections.includes(n.id) || n.connections.includes(selectedNode?.id ?? '')));
+
   const limit = 7;
   const pages = Math.max(1, Math.ceil(related.length / limit));
   const current = Math.min(page, pages - 1);
@@ -65,6 +66,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
     const element = viewport.current!;
     const observer = new ResizeObserver(() => {
       setWidth(element.clientWidth);
+      setHeight(element.clientHeight);
       reset();
     });
     observer.observe(element);
@@ -79,17 +81,19 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
     };
   }, []);
 
-  // Place neighbours around the centre in an ellipse with room for labels.
+  // Use a physical circle so topic spacing stays consistent across screen sizes.
+  const radius = Math.min(width, height) * .36;
+  const nodeSize = Math.min(112, width * .23, height * .22);
   const positions = visible.map((node, i) => {
     const angle = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
-    return { node, x: 50 + Math.cos(angle) * (compact ? 35 : 37),
-      y: 50 + Math.sin(angle) * 35 };
+    return { node, x: 50 + Math.cos(angle) * radius / Math.max(width, 1) * 100,
+      y: 50 + Math.sin(angle) * radius / Math.max(height, 1) * 100 };
   });
 
   const linked = (a: GraphNode, b: GraphNode) => a.id !== b.id &&
     (a.connections.includes(b.id) || b.connections.includes(a.id));
-  const anchor = shared ? positions.find(p => p.node.id === preview) ??
-    positions.find(p => p.node.id === pinned) ??
+  const anchor = shared ? positions.find(p => p.node.id === pinned) ??
+    positions.find(p => p.node.id === preview) ??
     positions.find(p => related.some(n => linked(p.node, n))) ?? positions[0] : undefined;
   const common = anchor ? related.filter(n => linked(anchor.node, n)) : [];
   const inspected = anchor?.node ?? byId.get(preview) ?? visible[0];
@@ -98,7 +102,8 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
   const sharedIds = new Set(common.map(n => n.id));
 
   function linkPath(a: typeof positions[number], b: typeof positions[number]) {
-    return `M${a.x} ${a.y} L${b.x} ${b.y}`;
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    return `M${a.x} ${a.y} Q${mx + (50 - mx) * .35} ${my + (50 - my) * .35} ${b.x} ${b.y}`;
   }
 
   useEffect(() => {
@@ -132,7 +137,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
           <h1 className="text-2xl md:text-3xl font-bold text-foreground mb-1">Brain Map</h1>
           <p className="text-sm text-muted-foreground">{nodes.length} concepts · Select a concept to explore its connections</p>
         </div>
-        
+
         {/* Controls */}
         <div className="flex items-center gap-2">
           <motion.button
@@ -191,7 +196,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
                   ))}
                 </div>}
               </div>
-              {related.length > 1 && <button aria-pressed={shared} onClick={() => { setShared(!shared); setPreview(''); }}
+              {related.length > 1 && <button aria-pressed={shared} onClick={() => { setShared(!shared); setPreview(''); setPinned(''); }}
                 className="rounded-lg border border-border px-2 py-1 aria-pressed:bg-primary/10 aria-pressed:text-primary aria-pressed:border-primary">
                 Shared links
               </button>}
@@ -217,14 +222,20 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
                         vectorEffect="non-scaling-stroke" strokeWidth="1.6"
                         d={`M50 50 L${x} ${y}`} />
                     ))}
-                    {anchor && positions.filter(p => sharedIds.has(p.node.id)).map(p => (
-                      <path key={'shared-'+p.node.id} d={linkPath(anchor,p)} fill="none"
-                        stroke="var(--accent)" strokeDasharray="5 4" strokeWidth="2"
-                        strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-                    ))}
+                    {positions.flatMap((a, i) => positions.slice(i + 1)
+                      .filter(b => linked(a.node, b.node))
+                      .map(b => {
+                        const highlighted = shared && anchor &&
+                          ((a.node.id === anchor.node.id && sharedIds.has(b.node.id)) ||
+                           (b.node.id === anchor.node.id && sharedIds.has(a.node.id)));
+                        return <path key={'shared-' + a.node.id + '-' + b.node.id}
+                          d={linkPath(a, b)} fill="none" stroke="var(--accent)"
+                          strokeOpacity={highlighted ? 1 : .48} strokeDasharray="5 5"
+                          strokeWidth={highlighted ? 2.5 : 1.6} vectorEffect="non-scaling-stroke" />;
+                      }))}
                   </svg>
                   <div className="map-node map-center" title={selectedNode.label}
-                    style={{ width: compact ? '29%' : '26%' }}>
+                    style={{ width: nodeSize * 1.12, height: nodeSize * 1.12 }}>
                     <span className="line-clamp-3">{selectedNode.label}</span>
                     <span className="text-xs font-medium">{related.length} {related.length === 1 ? 'connection' : 'connections'}</span>
                   </div>
@@ -232,13 +243,13 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
                     <button key={node.id} className="map-node" title={node.label}
                       data-link={anchor?.node.id === node.id ? 'anchor' : sharedIds.has(node.id) ? 'shared' : undefined}
                       aria-pressed={anchor ? anchor.node.id === node.id : undefined}
-                      onMouseEnter={() => { setPreview(node.id); }}
+                      onMouseEnter={() => { if (!pinned) setPreview(node.id); }}
                       onMouseLeave={() => setPreview('')}
-                      onFocus={() => { setPreview(node.id); }}
+                      onFocus={() => { if (!pinned) setPreview(node.id); }}
                       onBlur={() => setPreview('')}
-                      onClick={() => anchor ? setPinned(node.id) : selectNode(node)}
-                      style={{ left: x+'%', top: y+'%', width: compact ? '28%' : '25%' }}>
-                      <span className="block text-xs font-medium text-accent">{selectedNode.relations?.[node.id] ?? 'related to'}</span>
+                      onClick={() => { if (shared) { setPinned(node.id); setPreview(''); } else selectNode(node); }}
+                      style={{ left: x+'%', top: y+'%', width: nodeSize, height: nodeSize }}>
+
                       <span className="line-clamp-2">{node.label}</span>
                       <span className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
                         <span className="size-2 rounded-full" style={{ background: getNodeColor(node.strength) }} />
@@ -295,12 +306,12 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
             {anchor && <div className="border-t border-border p-3 text-sm max-h-40 overflow-auto shrink-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <strong>{anchor.node.label} · {common.length} shared {common.length === 1 ? 'topic' : 'topics'}</strong>
-                <button className="font-semibold text-primary" onClick={() => { setShared(false); selectNode(anchor.node); }}>Centre this topic</button>
+                <button className="font-semibold text-primary" onClick={() => { setShared(true); selectNode(anchor.node); }}>Centre this topic</button>
               </div>
-              <p className="text-xs text-muted-foreground my-1">Select a topic to pin it. Dashed lines show shared links on this page.</p>
+              <p className="text-xs text-muted-foreground my-1">Select any topic to highlight its shared connections. Solid lines connect to the centre.</p>
               <div className="flex flex-wrap gap-2">
-                {common.filter(n => !visible.includes(n)).map(n => <button key={n.id} className="text-accent underline underline-offset-2"
-                  onClick={() => { setShared(false); selectNode(n); }}>{n.label}</button>)}
+                {common.map(n => <button key={n.id} className="text-accent underline underline-offset-2"
+                  onClick={() => { setShared(true); selectNode(n); }}>{n.label}</button>)}
               </div>
             </div>}
             <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-t border-border text-xs text-muted-foreground">

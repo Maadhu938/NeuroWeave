@@ -11,9 +11,10 @@ async function run() {
       "import { createRoot } from 'react-dom/client'; import { useState } from 'react';",
       ...['StudyPlanner','BrainMap','UploadKnowledge','AskYourBrain'].map(name =>
         "import { "+name+" } from './src/pages/"+name+"';"),
+      "import { Sidebar } from './src/components/Sidebar';",
       "import { MemoryHeatmap } from './src/components/MemoryHeatmap';",
       "const Page = {MemoryHeatmap,StudyPlanner,BrainMap,UploadKnowledge,AskYourBrain}[location.hash.slice(1)];",
-      "function App(){const [query,setQuery]=useState(''); return <Page query={query} setQuery={setQuery}/>}",
+      "function App(){const [query,setQuery]=useState(''); const [open,setOpen]=useState(false); if(location.hash==='#Sidebar') return <><button onClick={()=>setOpen(true)}>Open menu</button><Sidebar currentPage='dashboard' open={open} onClose={()=>setOpen(false)} onNavigate={()=>setOpen(false)}/><div style={{height:3000}}>Background</div></>; return <Page query={query} setQuery={setQuery}/>}",
       "createRoot(document.querySelector('main')).render(<App/>);",
     ].join('\n');
   const bundle = await build({
@@ -22,8 +23,8 @@ async function run() {
     define:{'import.meta.env.VITE_API_URL':"'http://localhost'"},
     build:{write:false,rollupOptions:{input:entry,output:{format:'iife',inlineDynamicImports:true}}},
     plugins:[{name:'test-fixtures',enforce:'pre',
-      resolveId(id){if(id===entry)return id;if(id.endsWith('/lib/firebase'))return '\0auth'},
-      load(id){if(id===entry)return source;if(id==='\0auth')return 'export const auth={currentUser:null}'}
+      resolveId(id){if(id===entry)return id;if(id.endsWith('/lib/firebase'))return '\0auth';if(id.endsWith('/hooks/useAuth'))return '\0userhook'},
+      load(id){if(id===entry)return source;if(id==='\0auth')return 'export const auth={currentUser:null}';if(id==='\0userhook')return 'export const useAuth=()=>({user:null,signOut:()=>{}})'}
     }],
   });
   const browser = await chromium.launch({channel:process.env.BROWSER_CHANNEL || (process.platform==='win32' ? 'msedge' : undefined)});
@@ -34,8 +35,8 @@ async function run() {
     page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
     const css = fs.readFileSync('dist/assets/'+fs.readdirSync('dist/assets').find(f=>f.endsWith('.css')),'utf8');
     let saved=false, submissions=0, failSave=false;
-    const nodes=['Flutter','Dart','Hive'].map((label,i)=>({id:String(i),label,category:'General',strength:0,
-      connections:i===2?[]:[String(1-i)], relations:{0:'used by',1:'uses'}}));
+    const nodes=['Flutter','Dart','Hive','Widgets'].map((label,i)=>({id:String(i),label,category:'General',strength:0,
+      connections:[['1','3'],['0','3'],[],['0','1']][i]}));
     await page.route('**/*',async route=>{
       const path=new URL(route.request().url()).pathname;
       if(path==='/') return route.fulfill({contentType:'text/html',body:'<style>'+css+'</style><main></main>'});
@@ -113,14 +114,30 @@ async function run() {
     assert.doesNotMatch(await page.locator('main').innerText(),/402|BGE|Hugging Face/);
     console.log('PASS upload status');
     await open('BrainMap');
-    await page.getByText('uses',{exact:true}).waitFor();
+    await page.locator('button[title="Dart"]').click();
+    await page.getByText(/Dart .*shared topic/).waitFor();
+    assert.equal(await page.locator('path[stroke-dasharray]').count(),1);
+    await page.locator('button[title="Widgets"]').click();
+    await page.getByText(/Widgets .*shared topic/).waitFor();
+    console.log('PASS circular graph shared links switch between topics');
     const input=page.getByRole('searchbox');
     await input.fill('Hive');
     await input.press('Enter');
     await page.getByText('Explore other topics').waitFor();
-    assert.equal(await page.locator('select').count(),0);
+    assert.equal(await page.getByRole('button',{name:'Add connection'}).count(),0);
     console.log('PASS graph picker and isolated topic');
     await page.setViewportSize({width:390,height:800});
+    await open('Sidebar');
+    await page.getByText('Open menu').waitFor();
+    await page.evaluate(()=>window.scrollTo(0,400));
+    await page.waitForFunction(()=>window.scrollY===400);
+    await page.getByText('Open menu').evaluate(el=>el.click());
+    await page.getByRole('button',{name:'Close menu'}).waitFor();
+    assert.equal(await page.evaluate(()=>document.body.style.position),'fixed');
+    await page.getByRole('button',{name:'Close menu'}).click();
+    await page.waitForFunction(()=>document.body.style.position!=='fixed');
+    await page.waitForFunction(()=>window.scrollY===400);
+    console.log('PASS mobile drawer locks and restores page scroll');
     await open('AskYourBrain');
     await page.locator('textarea').fill('Summarize my notes');
     await page.locator('textarea').press('Enter');

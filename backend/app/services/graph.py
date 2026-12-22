@@ -24,7 +24,7 @@ PHRASES = {
 def short_sentences(content):
     for line in re.split(r"(?<=[.!?])\s+|\n+", content or ""):
         line = " ".join(line.split())
-        if 0 < len(line) <= 360:
+        if 0 < len(line) <= 1200:
             yield line
 
 
@@ -32,9 +32,19 @@ def mentions(label, sentence):
     return re.search(r"(?<!\w)" + re.escape(label.casefold()) + r"(?!\w)", sentence.casefold())
 
 
+def shared_excerpt(a, b, line):
+    first, second = mentions(a.label, line), mentions(b.label, line)
+    if not first or not second:
+        return None
+    start, end = min(first.start(), second.start()), max(first.end(), second.end())
+    if end - start > 300:
+        return None
+    return line[max(0, start - 25):min(len(line), end + 40)]
+
+
 def shared_sentence(a, b):
-    return next((line for n in (a, b) for line in short_sentences(n.content)
-                 if mentions(a.label, line) and mentions(b.label, line)), None)
+    return next((excerpt for n in (a, b) for line in short_sentences(n.content)
+                 if (excerpt := shared_excerpt(a, b, line))), None)
 
 
 def connect_isolated(nodes, adj):
@@ -54,7 +64,7 @@ def connect_isolated(nodes, adj):
                     b = str(other.id)
                     if a == b or b in adj[a] or max(len(adj[a]), len(adj[b])) >= 7:
                         continue
-                    if mentions(other.label, line):
+                    if shared_excerpt(node, other, line):
                         adj[a][b] = adj[b][a] = "mentioned with"
 
     # Recover semantic neighbours for remaining isolated topics with stored vectors.
@@ -90,6 +100,7 @@ def build_adjacency(nodes, edges):
         if not a or not b or a.id == b.id:
             continue
         relation = edge.relation_type
+        recognized = relation in PHRASES
         weight = edge.weight or 0.0
         if relation not in PHRASES:
             nearby = shared_sentence(a, b)
@@ -100,9 +111,10 @@ def build_adjacency(nodes, edges):
             else:
                 continue
         explicit = relation not in {"similar_to", "mentioned_with"}
-        ranked.append((explicit, weight, str(a.id), str(b.id), relation))
-    for explicit, _, a, b, relation in sorted(ranked, reverse=True):
-        if b in adj[a] or (not explicit and max(len(adj[a]), len(adj[b])) >= 3):
+        ranked.append((explicit, weight, str(a.id), str(b.id), relation, recognized))
+    for explicit, _, a, b, relation, recognized in sorted(ranked, reverse=True):
+        limit = 7 if recognized else 3
+        if b in adj[a] or (not explicit and max(len(adj[a]), len(adj[b])) >= limit):
             continue
         adj[a][b], adj[b][a] = PHRASES[relation]
     return adj

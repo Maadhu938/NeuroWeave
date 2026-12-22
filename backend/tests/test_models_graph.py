@@ -90,6 +90,16 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(adj["0"]), 7)
         self.assertTrue(all(len(adj[str(n.id)]) <= 7 for n in nodes))
 
+    def test_long_sentence_and_multiple_shared_links(self):
+        names = ["Flutter", "Dart", "Widgets", "State", "Hive", "Provider", "Routing"]
+        content = "Background " * 40 + "Flutter uses Dart and Widgets."
+        nodes = [Row(id=i, label=name, content=content) for i, name in enumerate(names)]
+        adj = graph.build_adjacency(nodes, [])
+        graph.connect_isolated(nodes, adj)
+        self.assertEqual(set(adj["0"]), {"1", "2"})
+        self.assertFalse(adj["4"])
+        self.assertIn("Flutter", graph.shared_sentence(nodes[0], nodes[1]))
+
     def test_dense_legacy_graph_is_pruned(self):
         nodes = [Row(id=i, label="Topic"+str(i), content="shared text") for i in range(10)]
         edges = [Row(source_id=a.id,target_id=b.id,relation_type="related_to",weight=.49)

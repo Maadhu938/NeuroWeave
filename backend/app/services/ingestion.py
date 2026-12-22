@@ -170,7 +170,7 @@ def candidate_links(labels, links, evidence, vectors):
             if explicit:
                 choices.append((1.0, *explicit))
                 continue
-            same_sentence = any(len(line) <= 360 and contains(a, key(line)) and contains(b, key(line))
+            same_sentence = any(len(line) <= 1200 and contains(a, key(line)) and contains(b, key(line))
                                 for line in (evidence[a] + "\n" + evidence[b]).splitlines())
             score = cosine_similarity(vectors[a], vectors[b]) if a in vectors and b in vectors else 0
             if same_sentence:
@@ -179,7 +179,7 @@ def candidate_links(labels, links, evidence, vectors):
                 choices.append((score, a, b, "similar_to"))
     degree = Counter()
     for weight, a, b, relation in sorted(choices, key=lambda item: (item[3] in RELATIONS, item[0]), reverse=True):
-        if relation not in RELATIONS and max(degree[a], degree[b]) >= 3:
+        if relation not in RELATIONS and max(degree[a], degree[b]) >= 7:
             continue
         degree.update([a, b])
         yield a, b, relation, round(min(weight, 1.0), 3)

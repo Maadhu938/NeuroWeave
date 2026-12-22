@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '@/hooks/useAuth';
 import { LottieIcon } from './AnimatedIcons';
@@ -23,6 +24,27 @@ const navItems = [
 export function Sidebar({ currentPage, onNavigate, open, onClose }: SidebarProps) {
   const { user, signOut } = useAuth();
 
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open || window.matchMedia('(min-width: 768px)').matches) return;
+    const body = document.body;
+    const y = window.scrollY;
+    const previous = { position: body.style.position, top: body.style.top, width: body.style.width, overflow: body.style.overflow };
+    Object.assign(body.style, { position: 'fixed', top: `-${y}px`, width: '100%', overflow: 'hidden' });
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') closeRef.current?.(); };
+    const media = window.matchMedia('(min-width: 768px)');
+    const closeOnDesktop = () => { if (media.matches) closeRef.current?.(); };
+    window.addEventListener('keydown', closeOnEscape);
+    media.addEventListener('change', closeOnDesktop);
+    return () => {
+      Object.assign(body.style, previous);
+      window.scrollTo({ top: y, left: 0, behavior: 'instant' });
+      window.removeEventListener('keydown', closeOnEscape);
+      media.removeEventListener('change', closeOnDesktop);
+    };
+  }, [open]);
+
   const handleNav = (page: string) => {
     onNavigate(page);
     onClose?.();
@@ -40,7 +62,7 @@ export function Sidebar({ currentPage, onNavigate, open, onClose }: SidebarProps
         </button>
       </div>
 
-      <nav className="flex-1 px-4 pb-4 space-y-1 overflow-y-auto">
+      <nav className="flex-1 px-4 pb-4 space-y-1 overflow-y-auto min-h-0 overscroll-contain">
         <p className="px-3 pb-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Workspace</p>
         {navItems.map((item) => {
           const isActive = currentPage === item.id;
@@ -126,14 +148,14 @@ export function Sidebar({ currentPage, onNavigate, open, onClose }: SidebarProps
               exit={{ opacity: 0 }}
               transition={{ duration: 0.2 }}
               onClick={onClose}
-              className="md:hidden fixed inset-0 bg-black/40 backdrop-blur-sm z-50"
+              className="md:hidden fixed inset-0 touch-none overscroll-none bg-black/40 backdrop-blur-sm z-50"
             />
             <motion.aside
               initial={{ x: '-100%' }}
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
               transition={{ type: 'spring', stiffness: 300, damping: 30 }}
-              className="md:hidden fixed left-0 top-0 bottom-0 w-72 glass-panel-strong border-r border-sidebar-border flex flex-col z-50"
+              className="md:hidden fixed left-0 top-0 bottom-0 w-72 max-w-[85vw] overflow-y-auto overscroll-contain glass-panel-strong border-r border-sidebar-border flex flex-col z-50"
             >
               {sidebarContent}
             </motion.aside>
