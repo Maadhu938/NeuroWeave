@@ -9,11 +9,11 @@ async function run() {
   const entry = path.resolve('test-entry.tsx').replaceAll('\\','/');
   const source = [
       "import { createRoot } from 'react-dom/client'; import { useState } from 'react';",
-      ...['StudyPlanner','BrainMap','UploadKnowledge','AskYourBrain'].map(name =>
+      ...['Dashboard','StudyPlanner','BrainMap','UploadKnowledge','AskYourBrain'].map(name =>
         "import { "+name+" } from './src/pages/"+name+"';"),
       "import { Sidebar } from './src/components/Sidebar';",
       "import { MemoryHeatmap } from './src/components/MemoryHeatmap';",
-      "const Page = {MemoryHeatmap,StudyPlanner,BrainMap,UploadKnowledge,AskYourBrain}[location.hash.slice(1)];",
+      "const Page = {Dashboard,MemoryHeatmap,StudyPlanner,BrainMap,UploadKnowledge,AskYourBrain}[location.hash.slice(1)];",
       "function App(){const [query,setQuery]=useState(''); const [open,setOpen]=useState(false); if(location.hash==='#Sidebar') return <><button onClick={()=>setOpen(true)}>Open menu</button><Sidebar currentPage='dashboard' open={open} onClose={()=>setOpen(false)} onNavigate={()=>setOpen(false)}/><div style={{height:3000}}>Background</div></>; return <Page query={query} setQuery={setQuery}/>}",
       "createRoot(document.querySelector('main')).render(<App/>);",
     ].join('\n');
@@ -34,6 +34,7 @@ async function run() {
     const errors=[];
     page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
     const css = fs.readFileSync('dist/assets/'+fs.readdirSync('dist/assets').find(f=>f.endsWith('.css')),'utf8');
+    let retentionData=[];
     let due = new Date(Date.now()+600000).toISOString();
     let saved=false, submissions=0, failSave=false;
     const nodes=['Flutter','Dart','Hive','Widgets'].map((label,i)=>({id:String(i),label,category:'General',strength:0,
@@ -48,6 +49,8 @@ async function run() {
         saved=true;
       }
       const data={
+        '/api/dashboard':{retentionData,metrics:{knowledgeScore:0,retentionRate:0,conceptsMastered:0,studyStreakDays:0}},
+        '/api/ai/insights':[],
         '/api/memory/heatmap':[
           {topic:'Flutter',strength:0,category:'critical'},
           {topic:'Dart',strength:82,category:'moderate'},
@@ -68,6 +71,24 @@ async function run() {
       await page.goto('http://localhost/?page='+name+'#'+name);
       await page.addScriptTag({content:bundle.output[0].code});
     }
+    await open('Dashboard');
+    await page.getByText('Finish a review to see your scores here.').waitFor();
+    for(const retention of [67,0,100]){
+      retentionData=[{date:'27 Sep',retention}];
+      await open('Dashboard');
+      const ring=page.getByRole('meter',{name:'Daily average quiz score'});
+      await ring.waitFor();
+      await page.getByText('27 Sep',{exact:true}).waitFor();
+      assert.equal(await ring.getAttribute('aria-valuenow'),String(retention));
+      assert.equal(await ring.locator('strong').innerText(),retention+'%');
+      assert.equal(await ring.locator('circle[stroke-dasharray]').count(),retention?1:0);
+      assert((await ring.boundingBox()).width>=150);
+    }
+    retentionData.push({date:'28 Sep',retention:75});
+    await open('Dashboard');
+    await page.locator('.recharts-area-curve').first().waitFor();
+    assert.equal(await page.getByRole('meter').count(),0);
+    console.log('PASS dashboard empty, single day at 67%, 0%, 100%, and multiple days');
     await open('MemoryHeatmap');
     const bars=page.getByRole('progressbar');
     await bars.last().waitFor();

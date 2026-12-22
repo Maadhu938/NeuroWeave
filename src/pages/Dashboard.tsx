@@ -125,12 +125,38 @@ export function Dashboard({ onSearch, onNavigate }: DashboardProps) {
                 </div>
                 Quiz performance
               </h2>
-              <span className="text-xs text-muted-foreground bg-muted px-2.5 py-1 rounded-lg border border-border">Last 7 review days</span>
+              <span className="text-xs text-muted-foreground bg-muted px-2.5 py-1 rounded-lg border border-border">{retentionData.length === 1 ? retentionData[0].date : 'Last 7 review days'}</span>
             </div>
           {retentionData.length === 0 ?
             <button className="text-primary text-left hover:underline" onClick={() => onNavigate?.('planner')}>
               Finish a review to see your scores here.
             </button> :
+          retentionData.length === 1 ?
+            <figure className="flex min-h-[250px] flex-col items-center justify-center gap-4 text-center">
+              <div className="relative grid size-44 place-items-center" role="meter"
+                aria-label="Daily average quiz score" aria-valuemin={0} aria-valuemax={100}
+                aria-valuenow={retentionData[0].retention}>
+                <svg viewBox="0 0 120 120" className="absolute inset-0 size-full -rotate-90" aria-hidden="true">
+                  <defs>
+                    <linearGradient id="quizRing" x1="0" y1="0" x2="1" y2="1">
+                      <stop stopColor="var(--primary)" />
+                      <stop offset="1" stopColor="var(--logo-cyan)" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="60" cy="60" r="54" fill="none" stroke="var(--muted)" strokeWidth="9" />
+                  {retentionData[0].retention > 0 && <circle cx="60" cy="60" r="54" fill="none"
+                    stroke="url(#quizRing)" strokeWidth="9" strokeLinecap="round" pathLength="100"
+                    strokeDasharray={retentionData[0].retention + ' 100'} />}
+                </svg>
+                <div>
+                  <strong className="block text-3xl tabular-nums">{retentionData[0].retention}%</strong>
+                  <span className="text-sm text-muted-foreground">Daily average</span>
+                </div>
+              </div>
+              <figcaption className="text-sm text-muted-foreground">
+                Review on another day to see your score trend.
+              </figcaption>
+            </figure> :
           <ResponsiveContainer width="100%" height={250}>
             <AreaChart data={retentionData}>
               <defs>
@@ -151,7 +177,7 @@ export function Dashboard({ onSearch, onNavigate }: DashboardProps) {
               />
               <Area isAnimationActive={!cachedOnMount}
                 type="monotone"
-                dataKey="retention" name="Quiz score" dot={{ r: 5, fill: "var(--primary)", stroke: "var(--card)", strokeWidth: 2 }}
+                dataKey="retention" unit="%" name="Quiz score" dot={{ r: 5, fill: "var(--primary)", stroke: "var(--card)", strokeWidth: 2 }}
                 stroke="var(--primary)"
                 strokeWidth={2}
                 fill="url(#retentionGradient)"
