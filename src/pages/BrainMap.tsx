@@ -46,7 +46,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
   const related = (selectedNode?.connections ?? []).map(id => byId.get(id))
     .filter((node): node is GraphNode => !!node && node.id !== selectedNode?.id);
   const compact = width < 560;
-  const limit = compact ? 4 : 8;
+  const limit = 7;
   const pages = Math.max(1, Math.ceil(related.length / limit));
   const current = Math.min(page, pages - 1);
   const visible = related.slice(current * limit, (current + 1) * limit);
@@ -79,14 +79,11 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
     };
   }, []);
 
-  // Branches occupy separate rows on either side of the active concept.
+  // Place neighbours around the centre in an ellipse with room for labels.
   const positions = visible.map((node, i) => {
-    const side = i % 2;
-    const count = Math.ceil((visible.length - side) / 2);
-    const row = Math.floor(i / 2);
-    const offset = count === 1 ? 0 : (row / (count - 1) - .5);
-    return { node, x: compact ? 50 + offset * 48 : side ? 83 : 17,
-      y: compact ? side ? 83 : 17 : 50 + offset * 72 };
+    const angle = -Math.PI / 2 + (2 * Math.PI * i) / visible.length;
+    return { node, x: 50 + Math.cos(angle) * (compact ? 35 : 37),
+      y: 50 + Math.sin(angle) * 35 };
   });
 
   const linked = (a: GraphNode, b: GraphNode) => a.id !== b.id &&
@@ -100,21 +97,8 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
     .sort((a,b) => b.connections.length - a.connections.length || a.label.localeCompare(b.label));
   const sharedIds = new Set(common.map(n => n.id));
 
-  // Route links between neighbours around the central label.
   function linkPath(a: typeof positions[number], b: typeof positions[number]) {
-    const [x,y,u,v] = compact ? [a.y,a.x,b.y,b.x] : [a.x,a.y,b.x,b.y];
-    const point = (h: number, k: number) => compact ? `${k} ${h}` : `${h} ${k}`;
-    const start = 'M' + point(x,y);
-    if (x === u) {
-      if (compact) return start + ' L' + point(u,v);
-      const outside = x < 50 ? 1.5 : 98.5;
-      return start + ' H' + outside + ' V' + v + ' H' + u;
-    }
-    const lane = y + v <= 100 ? 24 : 76;
-    const left = x < 50 ? 33 : 67;
-    const right = 100 - left;
-    return start + ' L' + point(left,y) + ' Q' + point(left,lane) + ' ' + point(50,lane)
-      + ' Q' + point(right,lane) + ' ' + point(right,v) + ' L' + point(u,v);
+    return `M${a.x} ${a.y} L${b.x} ${b.y}`;
   }
 
   useEffect(() => {
@@ -215,7 +199,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
               {isFullscreen && <button onClick={toggleFullscreen}>Exit fullscreen</button>}
             </div>
             <div ref={viewport} className="map-surface min-h-0 relative overflow-hidden touch-none cursor-grab active:cursor-grabbing"
-              style={{ height: isFullscreen ? '100%' : selectedNode && !related.length ? '17rem' : 'clamp(444px, 57dvh, 650px)' }}
+              style={{ height: isFullscreen ? '100%' : selectedNode && !related.length ? '17rem' : 'clamp(520px, 65dvh, 700px)' }}
               onPointerDown={e => {
                 if ((e.target as Element).closest('button') || !e.isPrimary) return;
                 e.currentTarget.setPointerCapture(e.pointerId);
@@ -231,8 +215,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
                     {positions.map(({ node, x, y }) => (
                       <path key={node.id} fill="none" stroke="var(--primary)" strokeOpacity={anchor && anchor.node.id !== node.id && !sharedIds.has(node.id) ? .13 : .48}
                         vectorEffect="non-scaling-stroke" strokeWidth="1.6"
-                        d={compact ? `M50 50 C50 ${(50+y)/2} ${x} ${(50+y)/2} ${x} ${y}` :
-                          `M50 50 C${(50+x)/2} 50 ${(50+x)/2} ${y} ${x} ${y}`} />
+                        d={`M50 50 L${x} ${y}`} />
                     ))}
                     {anchor && positions.filter(p => sharedIds.has(p.node.id)).map(p => (
                       <path key={'shared-'+p.node.id} d={linkPath(anchor,p)} fill="none"
@@ -241,7 +224,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
                     ))}
                   </svg>
                   <div className="map-node map-center" title={selectedNode.label}
-                    style={{ width: compact ? '66%' : '29%' }}>
+                    style={{ width: compact ? '29%' : '26%' }}>
                     <span className="line-clamp-3">{selectedNode.label}</span>
                     <span className="text-xs font-medium">{related.length} {related.length === 1 ? 'connection' : 'connections'}</span>
                   </div>
@@ -254,7 +237,7 @@ export function BrainMap({ query, setQuery, onNavigate }: BrainMapProps) {
                       onFocus={() => { setPreview(node.id); }}
                       onBlur={() => setPreview('')}
                       onClick={() => anchor ? setPinned(node.id) : selectNode(node)}
-                      style={{ left: x+'%', top: y+'%', width: compact ? visible.length < 3 ? '67%' : '44%' : '28%' }}>
+                      style={{ left: x+'%', top: y+'%', width: compact ? '28%' : '25%' }}>
                       <span className="block text-xs font-medium text-accent">{selectedNode.relations?.[node.id] ?? 'related to'}</span>
                       <span className="line-clamp-2">{node.label}</span>
                       <span className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground">

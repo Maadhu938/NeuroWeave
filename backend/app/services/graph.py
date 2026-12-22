@@ -8,6 +8,7 @@ from typing import List, Dict
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.embedding import cosine_similarity
 from app.services.preferences import preferences_for
 from app.models.models import KnowledgeNode, KnowledgeEdge
 
@@ -51,10 +52,32 @@ def connect_isolated(nodes, adj):
             for token in dict.fromkeys(re.findall(r"\w+", line.casefold())):
                 for other in index[token]:
                     b = str(other.id)
-                    if a == b or (adj[a] and adj[b]) or max(len(adj[a]), len(adj[b])) >= 3:
+                    if a == b or b in adj[a] or max(len(adj[a]), len(adj[b])) >= 7:
                         continue
                     if mentions(other.label, line):
                         adj[a][b] = adj[b][a] = "mentioned with"
+
+    # Recover semantic neighbours for remaining isolated topics with stored vectors.
+    # Keep the threshold conservative and never infer a directional relationship.
+    for node in nodes:
+        a = str(node.id)
+        vector = getattr(node, "embedding", None)
+        if len(adj[a]) >= 5 or vector is None:
+            continue
+        candidates = []
+        for other in nodes:
+            b = str(other.id)
+            other_vector = getattr(other, "embedding", None)
+            if a == b or b in adj[a] or other_vector is None or len(adj[b]) >= 7:
+                continue
+            try:
+                score = cosine_similarity(vector, other_vector)
+            except (ValueError, TypeError):
+                continue
+            if math.isfinite(score) and score >= .82:
+                candidates.append((score, b))
+        for _, b in sorted(candidates, reverse=True)[:7-len(adj[a])]:
+            adj[a][b] = adj[b][a] = "similar to"
 
 
 def build_adjacency(nodes, edges):
@@ -91,7 +114,7 @@ async def get_graph_data(db: AsyncSession, user_id: str) -> Dict:
     edges = (await db.execute(select(KnowledgeEdge).where(KnowledgeEdge.user_id == user_id))).scalars().all()
 
     adj = build_adjacency(nodes, edges)
-    if nodes and any(not adj[str(n.id)] for n in nodes) and (await preferences_for(db, user_id)).smartConnections:
+    if nodes and (await preferences_for(db, user_id)).smartConnections:
         connect_isolated(nodes, adj)
     by_id = {str(n.id): n for n in nodes}
 

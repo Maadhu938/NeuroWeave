@@ -130,8 +130,7 @@ export function Dashboard({ onSearch, onNavigate }: DashboardProps) {
           {retentionData.length === 0 ?
             <button className="text-primary text-left hover:underline" onClick={() => onNavigate?.('planner')}>
               Finish a review to see your scores here.
-            </button> : retentionData.length === 1 ?
-            <p>{retentionData[0].date} &middot; {retentionData[0].retention}% average quiz score</p> :
+            </button> :
           <ResponsiveContainer width="100%" height={250}>
             <AreaChart data={retentionData}>
               <defs>
@@ -152,7 +151,7 @@ export function Dashboard({ onSearch, onNavigate }: DashboardProps) {
               />
               <Area isAnimationActive={!cachedOnMount}
                 type="monotone"
-                dataKey="retention" name="Quiz score" dot
+                dataKey="retention" name="Quiz score" dot={{ r: 5, fill: "var(--primary)", stroke: "var(--card)", strokeWidth: 2 }}
                 stroke="var(--primary)"
                 strokeWidth={2}
                 fill="url(#retentionGradient)"

@@ -73,6 +73,23 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adj["0"], {"1": "mentioned with"})
         self.assertFalse(adj["2"])
 
+    def test_recover_semantic_neighbours_only_above_threshold(self):
+        nodes = [Row(id=i, label=name, content=name, embedding=vec)
+                 for i, (name, vec) in enumerate([
+                     ("Dart", [1., 0.]), ("Flutter", [.99, .01]), ("History", [0., 1.])
+                 ])]
+        adj = graph.build_adjacency(nodes, [])
+        graph.connect_isolated(nodes, adj)
+        self.assertEqual(adj["0"]["1"], "similar to")
+        self.assertFalse(adj["2"])
+
+    def test_multiple_semantic_neighbours(self):
+        nodes = [Row(id=i, label="Topic" + str(i), content="", embedding=[1., 0.]) for i in range(8)]
+        adj = graph.build_adjacency(nodes, [])
+        graph.connect_isolated(nodes, adj)
+        self.assertEqual(len(adj["0"]), 7)
+        self.assertTrue(all(len(adj[str(n.id)]) <= 7 for n in nodes))
+
     def test_dense_legacy_graph_is_pruned(self):
         nodes = [Row(id=i, label="Topic"+str(i), content="shared text") for i in range(10)]
         edges = [Row(source_id=a.id,target_id=b.id,relation_type="related_to",weight=.49)
